@@ -1,0 +1,454 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index de5a7e3..0a229a2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,6 +6,7 @@ option(SEPPIA_ENABLE_CUDA "Build CUDA backend, kernels, and GPU tests" ON)
+ option(SEPPIA_BUILD_TESTS "Build Seppia test targets" ON)
+ option(SEPPIA_BUILD_CLI "Build Seppia CLI binary" ON)
+ option(SEPPIA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors on Seppia targets" OFF)
++option(SEPPIA_PORTABLE_RUNTIME "Statically link libstdc++/libgcc and the CUDA runtime" OFF)
+ 
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+@@ -36,6 +37,14 @@ if(SEPPIA_ENABLE_CUDA)
+   endif()
+ endif()
+ 
++set(SEPPIA_CUDART CUDA::cudart)
++if(SEPPIA_PORTABLE_RUNTIME)
++  set(SEPPIA_CUDART CUDA::cudart_static)
++  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
++    add_link_options("$<$<LINK_LANGUAGE:CXX>:-static-libstdc++;-static-libgcc>")
++  endif()
++endif()
++
+ if(MSVC)
+   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/Zc:__cplusplus;/bigobj>")
+   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+@@ -280,7 +289,7 @@ if(SEPPIA_ENABLE_CUDA)
+     src/core/memory.cpp
+     src/core/uploader.cpp
+   )
+-  seppia_link(seppia_core_cuda PUBLIC seppia_core_host CUDA::cudart)
++  seppia_link(seppia_core_cuda PUBLIC seppia_core_host ${SEPPIA_CUDART})
+   if(SEPPIA_HAS_SM120A_ENABLED)
+     set(_seppia_120_defs SEPPIA_HAS_SM120A=1)
+     if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "12.9")
+@@ -601,7 +610,7 @@ if(SEPPIA_BUILD_TESTS)
+   if(SEPPIA_ENABLE_CUDA)
+     if(NOT WIN32)
+       add_executable(vram_balloon tools/vram_balloon.cu)
+-      target_link_libraries(vram_balloon PRIVATE CUDA::cudart)
++      target_link_libraries(vram_balloon PRIVATE ${SEPPIA_CUDART})
+       seppia_apply_warnings(vram_balloon)
+     endif()
+ 
+diff --git a/CMakePresets.json b/CMakePresets.json
+index 1219034..20b5cf1 100644
+--- a/CMakePresets.json
++++ b/CMakePresets.json
+@@ -66,6 +66,17 @@
+         "CMAKE_CUDA_ARCHITECTURES": "121"
+       }
+     },
++    {
++      "name": "orin",
++      "inherits": "dev",
++      "displayName": "Jetson/DRIVE Orin (sm_87 SASS only, portable runtime, CLI only)",
++      "binaryDir": "${sourceDir}/build/orin",
++      "cacheVariables": {
++        "CMAKE_CUDA_ARCHITECTURES": "87-real",
++        "SEPPIA_PORTABLE_RUNTIME": "ON",
++        "SEPPIA_BUILD_TESTS": "OFF"
++      }
++    },
+     {
+       "name": "release",
+       "inherits": "dev",
+@@ -127,6 +138,10 @@
+       "name": "sm121",
+       "configurePreset": "sm121"
+     },
++    {
++      "name": "orin",
++      "configurePreset": "orin"
++    },
+     {
+       "name": "release",
+       "configurePreset": "release"
+diff --git a/include/seppia/draft.h b/include/seppia/draft.h
+index 0ce4b1f..d0da90e 100644
+--- a/include/seppia/draft.h
++++ b/include/seppia/draft.h
+@@ -25,14 +25,14 @@ enum class Kind : uint8_t {
+     hybrid,
+ };
+ 
+-inline constexpr auto k_kind_names = std::to_array<std::pair<std::string_view, Kind>>({
++inline constexpr auto k_kind_names = std::array<std::pair<std::string_view, Kind>, 6>{{
+     {"none", Kind::none},
+     {"dspark", Kind::dspark},
+     {"dflash2", Kind::dflash2},
+     {"mtp", Kind::mtp},
+     {"suffix", Kind::suffix},
+     {"hybrid", Kind::hybrid},
+-});
++}};
+ 
+ enum class Mode : uint8_t {
+     distribution,
+diff --git a/include/seppia/edit.h b/include/seppia/edit.h
+index 65db587..388bf4b 100644
+--- a/include/seppia/edit.h
++++ b/include/seppia/edit.h
+@@ -22,12 +22,12 @@ enum class Kind : uint8_t {
+     combined,
+ };
+ 
+-inline constexpr auto k_kind_names = std::to_array<std::pair<std::string_view, Kind>>({
++inline constexpr auto k_kind_names = std::array<std::pair<std::string_view, Kind>, 4>{{
+     {"none", Kind::none},
+     {"ablation", Kind::ablation},
+     {"steer", Kind::steer},
+     {"combined", Kind::combined},
+-});
++}};
+ 
+ constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
+ 
+diff --git a/include/seppia/engine.h b/include/seppia/engine.h
+index 97c3ce1..9321c73 100644
+--- a/include/seppia/engine.h
++++ b/include/seppia/engine.h
+@@ -89,12 +89,12 @@ enum class ReuseMode : uint8_t {
+     parked,
+ };
+ 
+-inline constexpr auto k_reuse_names = std::to_array<std::pair<std::string_view, ReuseMode>>({
++inline constexpr auto k_reuse_names = std::array<std::pair<std::string_view, ReuseMode>, 4>{{
+     {"none", ReuseMode::none},
+     {"extend", ReuseMode::extend},
+     {"checkpoint", ReuseMode::checkpoint},
+     {"parked", ReuseMode::parked},
+-});
++}};
+ 
+ constexpr std::string_view name_of(ReuseMode m) noexcept { return lookup_name(k_reuse_names, m); }
+ 
+@@ -105,12 +105,12 @@ enum class FinishReason : uint8_t {
+     cancelled,
+ };
+ 
+-inline constexpr auto k_finish_names = std::to_array<std::pair<std::string_view, FinishReason>>({
++inline constexpr auto k_finish_names = std::array<std::pair<std::string_view, FinishReason>, 4>{{
+     {"stop", FinishReason::stop},
+     {"length", FinishReason::length},
+     {"ctx_limit", FinishReason::ctx_limit},
+     {"cancelled", FinishReason::cancelled},
+-});
++}};
+ 
+ constexpr std::string_view name_of(FinishReason r) noexcept { return lookup_name(k_finish_names, r); }
+ 
+diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
+index 89f3604..fb86822 100644
+--- a/include/seppia/gpu.h
++++ b/include/seppia/gpu.h
+@@ -30,23 +30,23 @@ enum class Preset : uint8_t {
+     none,
+ };
+ 
+-inline constexpr auto k_preset_names = std::to_array<std::pair<std::string_view, Preset>>({
++inline constexpr auto k_preset_names = std::array<std::pair<std::string_view, Preset>, 5>{{
+     {"auto", Preset::auto_pick},
+     {"3090", Preset::rtx_3090},
+     {"4090", Preset::rtx_4090},
+     {"5090", Preset::rtx_5090},
+     {"none", Preset::none},
+-});
++}};
+ 
+ inline constexpr auto k_vision_format_names =
+-    std::to_array<std::pair<std::string_view, VisionFormat>>({
++    std::array<std::pair<std::string_view, VisionFormat>, 6>{{
+         {"auto", VisionFormat::auto_pick},
+         {"bf16", VisionFormat::bf16},
+         {"fp8", VisionFormat::fp8},
+         {"int8", VisionFormat::int8},
+         {"int4", VisionFormat::int4},
+         {"w4a8", VisionFormat::int4},
+-    });
++    }};
+ 
+ enum class CtxMode : uint8_t {
+     fixed,
+diff --git a/include/seppia/kv.h b/include/seppia/kv.h
+index e14cd59..efcbdee 100644
+--- a/include/seppia/kv.h
++++ b/include/seppia/kv.h
+@@ -28,7 +28,7 @@ enum class Format : uint8_t {
+     seal2,
+ };
+ 
+-inline constexpr auto k_format_names = std::to_array<std::pair<std::string_view, Format>>({
++inline constexpr auto k_format_names = std::array<std::pair<std::string_view, Format>, 12>{{
+     {"bf16", Format::bf16},
+     {"fp8", Format::fp8},
+     {"int8", Format::int8},
+@@ -41,7 +41,7 @@ inline constexpr auto k_format_names = std::to_array<std::pair<std::string_view,
+     {"seal42", Format::seal42},
+     {"seal3", Format::seal3},
+     {"seal2", Format::seal2},
+-});
++}};
+ 
+ inline constexpr int k_max_full_visits = 128;
+ inline constexpr int k_seal_sink_tokens = 128;
+diff --git a/include/seppia/weights.h b/include/seppia/weights.h
+index e183d4c..351b000 100644
+--- a/include/seppia/weights.h
++++ b/include/seppia/weights.h
+@@ -58,7 +58,7 @@ enum class DenseFormat : uint8_t {
+     exl3,
+ };
+ 
+-inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view, DenseFormat>>({
++inline constexpr auto k_dense_names = std::array<std::pair<std::string_view, DenseFormat>, 14>{{
+     {"bf16", DenseFormat::bf16},
+     {"fp8", DenseFormat::fp8},
+     {"int8", DenseFormat::int8},
+@@ -73,11 +73,11 @@ inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view,
+     {"iq4_xs", DenseFormat::iq4_xs},
+     {"mxfp4", DenseFormat::mxfp4},
+     {"exl3", DenseFormat::exl3},
+-});
++}};
+ 
+ using kernels::ExpertFormat;
+ 
+-inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view, ExpertFormat>>({
++inline constexpr auto k_expert_names = std::array<std::pair<std::string_view, ExpertFormat>, 15>{{
+     {"nvfp4", ExpertFormat::nvfp4},
+     {"mxfp8", ExpertFormat::mxfp8},
+     {"bf16", ExpertFormat::bf16},
+@@ -93,7 +93,7 @@ inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view,
+     {"iq4_xs", ExpertFormat::iq4_xs},
+     {"mxfp4", ExpertFormat::mxfp4},
+     {"exl3", ExpertFormat::exl3},
+-});
++}};
+ 
+ enum class Exl3DenseMode : uint8_t {
+     native = 0,
+@@ -101,10 +101,10 @@ enum class Exl3DenseMode : uint8_t {
+ };
+ 
+ inline constexpr auto k_exl3_dense_names =
+-    std::to_array<std::pair<std::string_view, Exl3DenseMode>>({
++    std::array<std::pair<std::string_view, Exl3DenseMode>, 2>{{
+         {"native", Exl3DenseMode::native},
+         {"q8_0", Exl3DenseMode::q8_0},
+-    });
++    }};
+ 
+ using kernels::Exl3Codebook;
+ using kernels::GateUpLayout;
+diff --git a/src/core/heap.cpp b/src/core/heap.cpp
+index 2a07c08..5fffaaa 100644
+--- a/src/core/heap.cpp
++++ b/src/core/heap.cpp
+@@ -127,6 +127,12 @@ bool probe_vmm(int device) noexcept {
+         supported == 0) {
+         return false;
+     }
++    int integrated = 0;
++    if (dl.api.device_get_attribute(&integrated, CU_DEVICE_ATTRIBUTE_INTEGRATED, cu_dev) !=
++            CUDA_SUCCESS ||
++        integrated != 0) {
++        return false;
++    }
+     const CUmemAllocationProp prop = make_prop(static_cast<int>(cu_dev));
+     std::size_t gran = 0;
+     if (dl.api.mem_get_granularity(&gran, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) !=
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index c00101c..9314bc0 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -8,6 +8,7 @@
+ #include <cuda_runtime.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <cstring>
+ #include <new>
+@@ -346,6 +347,26 @@ void MappedHost::reset() noexcept {
+     reserved_bytes_ = 0;
+ }
+ 
++bool is_integrated(int device) noexcept {
++    constexpr int k_max_cached_devices = 64;
++    if (device == -1 && cudaGetDevice(&device) != cudaSuccess) {
++        (void)cudaGetLastError();
++        return false;
++    }
++    if (device < 0 || device >= k_max_cached_devices) return false;
++    static std::array<std::atomic<int8_t>, k_max_cached_devices> cache{};
++    const int8_t cached = cache[static_cast<std::size_t>(device)].load(std::memory_order_acquire);
++    if (cached != 0) return cached == 2;
++    int integrated = 0;
++    if (cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, device) != cudaSuccess) {
++        (void)cudaGetLastError();
++        return false;
++    }
++    cache[static_cast<std::size_t>(device)].store(integrated != 0 ? int8_t{2} : int8_t{1},
++                                                  std::memory_order_release);
++    return integrated != 0;
++}
++
+ std::optional<PinnedHost> try_pin(std::size_t bytes, std::size_t headroom_bytes,
+                                   std::string* error_out, const char* perf_key) {
+     if (error_out) error_out->clear();
+diff --git a/src/core/memory.h b/src/core/memory.h
+index 4c419d7..c57ed66 100644
+--- a/src/core/memory.h
++++ b/src/core/memory.h
+@@ -128,6 +128,8 @@ constexpr bool fits_pin_quota(std::size_t bytes, std::size_t pinned_bytes, std::
+ 
+ }  // namespace detail
+ 
++bool is_integrated(int device = -1) noexcept;
++
+ std::optional<PinnedHost> try_pin(std::size_t bytes,
+                                   std::size_t headroom_bytes = k_default_pin_headroom_bytes,
+                                   std::string* error_out = nullptr,
+diff --git a/src/engine/live.cpp b/src/engine/live.cpp
+index 13be15a..783f7cf 100644
+--- a/src/engine/live.cpp
++++ b/src/engine/live.cpp
+@@ -4,6 +4,7 @@
+ #include "core/heap.h"
+ #include "core/log.h"
+ #include "core/math.h"
++#include "core/memory.h"
+ #include "core/os.h"
+ #include "core/parse.h"
+ #include "core/perf.h"
+@@ -66,8 +67,8 @@ models::RuntimeConfig make_runtime_config(const ResolvedOptions& resolved, const
+         cfg.kv_grow = false;
+         static std::once_flag vmm_warn_once;
+         std::call_once(vmm_warn_once, [] {
+-            log::info("cuda: VMM unavailable on device (e.g. Windows TCC); disabling --kv-grow "
+-                      "and using contiguous cudaMalloc fallback");
++            log::info("cuda: VMM unavailable on device (e.g. Windows TCC, Tegra iGPU); disabling "
++                      "--kv-grow and using contiguous cudaMalloc fallback");
+         });
+         perf::state().note("vmm_fallback",
+                            "cuda: VMM unavailable on device; disabled --kv-grow");
+@@ -82,6 +83,10 @@ std::size_t free_vram_bytes() {
+     std::size_t free_bytes = 0;
+     std::size_t total_bytes = 0;
+     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
++    if (cuda::is_integrated()) {
++        const std::size_t host_avail = os::host_mem_info().effective_available_bytes();
++        if (host_avail > 0) return std::min(host_avail, total_bytes);
++    }
+     return free_bytes;
+ }
+ 
+diff --git a/src/models/common/model.h b/src/models/common/model.h
+index a32a9b0..128cc0a 100644
+--- a/src/models/common/model.h
++++ b/src/models/common/model.h
+@@ -34,7 +34,7 @@ enum class ArchFamily : uint8_t {
+     deepseek,
+ };
+ 
+-inline constexpr auto k_arch_family_names = std::to_array<std::pair<std::string_view, ArchFamily>>({
++inline constexpr auto k_arch_family_names = std::array<std::pair<std::string_view, ArchFamily>, 7>{{
+     {"unknown", ArchFamily::unknown},
+     {"inkling2", ArchFamily::inkling2},
+     {"qwen3", ArchFamily::qwen3},
+@@ -42,7 +42,7 @@ inline constexpr auto k_arch_family_names = std::to_array<std::pair<std::string_
+     {"llama", ArchFamily::llama},
+     {"gemma", ArchFamily::gemma},
+     {"deepseek", ArchFamily::deepseek},
+-});
++}};
+ 
+ constexpr std::string_view name_of(ArchFamily family) noexcept {
+     return lookup_name(k_arch_family_names, family);
+diff --git a/src/models/qwen4/load.cpp b/src/models/qwen4/load.cpp
+index 12f51fc..3628404 100644
+--- a/src/models/qwen4/load.cpp
++++ b/src/models/qwen4/load.cpp
+@@ -1947,10 +1947,23 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
+         const std::size_t ram_budget = avail > headroom ? avail - headroom : 0;
+         pin_budget = std::min(pin_budget, ram_budget);
+     }
++    const bool is_unified = cuda::is_integrated();
++    if (is_unified) pin_budget = 0;
+ 
+     const int min_slots = std::min(experts, kernels::moe::k_max_decode_m * model.top_k);
+     moe_host::Plan p = moe_host::plan(layer_expert_bytes, experts, min_slots, resident_est,
+                                       cfg.vram_budget_bytes, cfg.moe_host_bytes, pin_budget);
++    if (p.infeasible && is_unified) {
++        char msg[320];
++        std::snprintf(
++            msg, sizeof(msg),
++            "qwen4 load: model needs %.1f MiB more than the %.1f MiB unified memory budget; "
++            "integrated GPUs share host RAM, so MoE host offload cannot help; reduce --ctx, use "
++            "--quant kv=seal2, or pick a smaller quant",
++            static_cast<double>(p.target_bytes) / k_mib_bytes,
++            static_cast<double>(cfg.vram_budget_bytes) / k_mib_bytes);
++        SEPPIA_CHECK(false, msg);
++    }
+     if (p.infeasible) {
+         char limit_buf[32];
+         if (pin_limit == std::numeric_limits<std::size_t>::max()) {
+@@ -2576,7 +2589,9 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
+             log::warn("qwen4: PLE n-gram table not found in checkpoint; "
+                       "running with PLE disabled (pass --ple-path to load external table)");
+         } else {
+-            const bool can_uva = w->ple_table.is_single_shard() &&
++            const bool ple_in_ram =
++                !cuda::is_integrated() || env::flag("SEPPIA_PLE_PREFAULT").value_or(false);
++            const bool can_uva = ple_in_ram && w->ple_table.is_single_shard() &&
+                                  w->ple_table.storage() == weights::Storage::iq4_nl &&
+                                  (w->ple_table.params().head_dim % 32) == 0;
+             bool uva_ok = false;
+@@ -2648,11 +2663,16 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
+             }
+             if (!uva_ok) {
+                 const std::size_t ple_bytes = w->ple_table.total_bytes();
+-                if (select_ple_host_io_mode(ple_bytes) == PleIoMode::direct) {
++                const bool force_buffered = env::flag("SEPPIA_PLE_BUFFERED").value_or(false);
++                if (!force_buffered &&
++                    (!ple_in_ram || select_ple_host_io_mode(ple_bytes) == PleIoMode::direct)) {
+                     const bool unbuffered = w->ple_table.enable_direct_io();
+                     perf::state().note(
+                         "ple_direct_io",
+-                        "qwen4: host RAM tight; streaming PLE table via direct SSD reads");
++                        ple_in_ram
++                            ? "qwen4: host RAM tight; streaming PLE table via direct SSD reads"
++                            : "qwen4: integrated GPU (unified memory); streaming PLE table via "
++                              "direct SSD reads (SEPPIA_PLE_PREFAULT=1 keeps it in RAM)");
+                     char msg[192];
+                     std::snprintf(
+                         msg, sizeof(msg),
+diff --git a/src/tier/make.cpp b/src/tier/make.cpp
+index 83d0814..2c21951 100644
+--- a/src/tier/make.cpp
++++ b/src/tier/make.cpp
+@@ -205,6 +205,11 @@ std::unique_ptr<Store> make(const Settings& settings, const Fingerprint& fingerp
+         return open_host(std::move(pinned), make_disk_tier());
+     }
+     if (settings.host_mode != HostMode::auto_size) return make_disk_tier();
++    if (cuda::is_integrated()) {
++        log::info("auto host KV parking disabled: integrated GPU shares host RAM (unified "
++                  "memory); use --kv-host-budget to force a pinned host tier");
++        return make_disk_tier();
++    }
+ 
+     const std::size_t page_bytes = os::page_size_bytes();
+     const std::size_t initial_budget_bytes = detail::auto_host_bytes(detail::AutoHostInputs{
