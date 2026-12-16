@@ -178,6 +178,24 @@ systemd 生产服务模板见 [`deploy/seppia-serve.service`](deploy/seppia-serv
 
 ---
 
+## 模型兼容性与换模型指南 / Model Compatibility & Switching Guide
+
+> **先给结论：这套优化不是某一个微调文件（例如 `LiberShift`）专属，但强绑定于 `seppia` 当前支持的模型架构族。** 在支持范围内换模型**无需修改代码或重新编译二进制**，只调整启动参数与配套权重文件即可。
+
+### 1. 引擎支持的模型边界
+
+- 当前版 `seppia`（基于 `5a16f30e`）仅内置注册了 **`qwen4`**（匹配 `general.architecture` 含 `qwen4`，默认预设为 `Qwen4-35B-A3B`，同时通过 GGUF/config 元数据自动识别同族不同层数或有无 PLE 的变体）和 **`inkling2`** 两个模型架构族。
+- **跨架构限制**：若要换成 **Llama、Gemma、Qwen3、DeepSeek** 等其他模型家族，当前二进制无法直接加载（需要引擎侧新增对应架构前端或更换推理引擎，不能仅靠修改启动参数解决）。
+
+### 2. 在 `Qwen4` 家族内换模型需要改什么？
+
+| 换模型场景 | 主模型与视觉权重 | 草稿器 (`--drafter`) | `qwen4_seg` 短列表 | 内存与 API 参数调整 |
+|---|---|---|---|---|
+| **场景 A：同为 `Qwen4-35B-A3B` 架构**<br>（换量化精度 `UD-IQ4_XS`/`Q4_K_S`/EXL3，或同基座微调版） | 更新 `serve` 主模型路径；同步替换配套导出的 `--vision <mmproj-*.gguf>`（不用视觉可去掉 `--vision`） | 同基座未大改分布通常可共用 `Qwen4-35B-A3B-DFlash2-Agent`；若 `accept` 明显下降，改为对应微调草稿器，或切回内置 `--drafter mtp` / `--drafter auto` | **无需改动、自动适配**：非 EXL3 且 `valid_vocab_ >= 248080`（16 对齐）自动开启，其余格式/词表自动回退原路径（可用 `SEPPIA_DFLASH2_SEGMENTS=0` 手动关闭） | 按权重大小微调 `--ple-cache`（`10.73 GiB` PLE 可用 `512mb`，`13.11 GiB` PLE 建议 `256M`）；权重明显增大时需下调 `--ctx` 保住 `28.73 GiB` 统一内存余量；保持 `--model-id` 不变即可让上层应用无感切换 |
+| **场景 B：`Qwen4` 家族其他尺寸 / 变体**<br>（不同层数、隐藏维或无 PLE 版本） | 更换新模型主权重与对应 `--vision`（`probe` 会读取 GGUF 元数据，无 `ple.layers` 时自动跳过 PLE） | **切勿混用 `35B-A3B` 的 `DFlash2`**（校验 `hidden_size` 且绑定 `[19, 23, 27, 31, 35]` 隐状态层）；改用新模型内置 `--drafter mtp` 或对应尺寸的 `DFlash2` | 仍保留 248K 同款词表则自动复用，词表缩小（`< 248080`）则自动回退 | 非思考模型可移除 `--thinking-answer-reserve 512 --thinking-loop-guard on`；若部署了启动前内存预检（如 `nvmap-preflight`），小模型可酌情调低空闲内存门槛 |
+
+---
+
 ## 从源码复现编译 / Build from Source
 
 在 ARM64 宿主机使用 `nvidia/cuda:12.2.2-devel-ubuntu20.04` 容器（含 `g++-12`、CMake >= 3.28、Ninja）：
