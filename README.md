@@ -25,7 +25,7 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 | **显存 / 统一内存占用** | 需加载 GGUF 内置 MTP 权重与 KV；`LiberShift Q4_K_S` 空闲 VRAM `24.48 GiB` | **自动跳过加载内置 MTP**；`LiberShift Q4_K_S` 空闲 VRAM 反降为 `24.26 GiB`（省 `~220 MiB`） |
 | **`UD-IQ4_XS` 表现<br>(`10.73 GiB PLE`)** | 4 题 Cold/Warm `73.11 / 80.16 tok/s`，Python `104.9`，192K `77.1 tok/s` | **全面碾压**：Cold/Warm **`81.66 / 91.40 tok/s`**，Python/Agent **`133.2 / 133.5 tok/s`**，192K **`100.4 tok/s`** |
 | **`LiberShift Q4_K_S` 表现<br>(`13.11 GiB PLE` 二次微调)** | **`<think>` 思考模式短中文/代码微占优**（中文 `74.49 vs 72.75`，代码 `87.41 vs 83.37`），192K 余量最高（`1,898 MiB`） | **非思考、数学、192K 显著领先**：非思考中文 **`+21.1%`**（`86.80`）、思考数学 **`+25.9%`**（`150.96`）、192K 解码 **`+24.9%`**（`77.24`，`minMem 1,725 MiB`） |
-| **关键调优参数** | `--draft-tokens 6 --min-confidence 0.75`（中文提速约 `+10.6%`） | `--draft-tokens 6`（不建议传 `--min-confidence 0`；`10.7G PLE` 配 `512mb`，`13.1G PLE` 配 `256M`） |
+| **关键调优参数** | `--draft-tokens 6 --min-confidence 0.75`（中文提速约 `+10.6%`） | 默认不传 `--draft-tokens`（启用 8 节点树验证 + `wide=127` + 更优 `MemAvail`）；若侧重短中文则加 `--draft-tokens 6`；`10.7G PLE` 配 `512mb`，`13.1G PLE` 配 `256M` |
 
 ### `DFlash2` 草稿器下载地址
 
@@ -58,6 +58,9 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 3. **Ubuntu 20.04 (`glibc 2.31`) / CUDA 12.2 / `g++-12` 兼容与 ARM64 CI**：
    - `std::to_array` → `std::array<T, N>{{...}}`（含新增的 `PleIoPreference` / `Exl3DenseMode` 表）、Ubuntu 20.04 5.4 内核头文件 `IORING_OP_READ=22` 编译期兼容（`src/core/os/fs.cpp`）、GCC 12 `<format>` → `spdlog/fmt` 回退（`perf.cpp` / `doctor.h`）；
    - 新增 [`.github/workflows/build-orin.yml`](.github/workflows/build-orin.yml)，基于 `ubuntu-24.04-arm` + `nvidia/cuda:12.2.2-devel-ubuntu20.04` 自动编译，并执行 **0 PTX、纯 `sm_87` SASS、`GLIBC <= 2.31`、静态 `libstdc++`** 门禁校验。
+4. **Orin `direct` PLE 树验证解锁 + `SuffixHybridMixin` 突发长度解耦（`b97cd40`）**：
+   - 在 `ple.{h,cpp}` / `forward.cpp` / `qwen4.cpp` / `spec.cpp` 中复用 `io_pinned` 缓冲区回读 `TreeSpec` 完成树祖先 n-gram 查表，解锁 `--ple-io direct` 下的 `DFlash2` **8 节点动态树验证（`selector_tree`）**，同时单图捕获使 64K 剩余 `MemAvailable` 大幅抬升；
+   - 在 `src/models/common/spec_helpers.h` 中解耦混合草稿器的 `--draft-tokens (< 15)` 与 `wide_max_tokens_`（保留 `15..127` 后缀长突发，避免传入 `--draft-tokens 6` 时误杀 `400+ tok/s` 后缀匹配）。
 
 ---
 
@@ -98,6 +101,17 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 | 非思考结构化 (`JSON_NT`, 384) | `84.65 t/s` | **`84.96 t/s`** | `67.38 t/s` | **`+0.4%`** |
 | 非思考数学 (`MATH_NT`, 384) | `109.41 t/s` | **`120.82 t/s`** | `111.73 t/s` | **`+10.4%`** |
 
+#### C. 无损树验证与 `wide=127` 解耦实测（`b97cd40`, `LiberShift Q4_K_S` + `kv=seal4,vision=int4`）
+
+| 测试场景 | `D6_DECOUPLED`<br>(`--draft-tokens 6`, `wide=127`) | **`TREE_AUTO` (推荐默认)**<br>(不传 `--draft-tokens`, 8 节点树验证 + `wide=127`) | 说明 |
+|---|---:|---:|---|
+| 中文输出 (`ZH_NT`, 256) | **`82.82 t/s`** | `75.62 t/s` (`PLAIN` 219/219 完全一致) | 纯中文优先可加 `--draft-tokens 6` |
+| 代码生成 (`CODE_NT`, 256) | `104.89 t/s` | **`106.37 t/s`** (`tpr 3.81`; `t=0.6`: `93.66`) | 树模式轮数 `83 -> 67` |
+| 数学推理 (`MATH_NT`, 256) | `137.47 t/s` | **`160.65 t/s`** (`tpr 5.76`) | **`+16.9%`** 创新高 |
+| 代码改写 (`COPY_EDIT`, 300) | `187.97 t/s` (`tpr 13.59`) | **`241.50 t/s`** (`tpr 15.74`) | **突破 `240 tok/s`** |
+| 原文复用 (`VERBATIM_CODE`, 291) | **`402.58 t/s`** (`tpr 41.57`) | **`396.08 t/s`** (`tpr 36.38`) | **突破 `400 tok/s`** |
+| `64K` 长上下文 + `MemAvailable` | — | Prefill **`1,902.6`** / Dec **`78.39 t/s`** (`MemAvail 2,750.4 MiB`) | 较非树 `64K`（`70.90 t/s`, `1,848.4 MiB`）**提速 `+10.6%` 且多省 `+902 MiB` 内存** |
+
 ### 3. 历史参考：`v0.6.4` 满上下文 32K–252K 连续压测（`UD-IQ4_XS` + `buffered PLE` + `vision=int8`）
 
 | 压测档位 | 实际 Prompt | TTFT | Prefill | Decode | 双针召回 | 剩余 `MemAvailable` |
@@ -127,13 +141,14 @@ LD_LIBRARY_PATH=/path/to/cuda122/lib64 \
   --kv-disk off --kv-host-budget off --no-kv-grow --no-qcache \
   --host 0.0.0.0 --port 8080 --model-id qwen4-35b-a3b
 
-# 路线 1B（高 PLE 13.11 GiB Q4_K_S 推荐）：DFlash2-Agent + 256M PLE RamCache + vision=int4
+# 路线 1B（高 PLE 13.11 GiB Q4_K_S 推荐：8 节点树验证 + wide=127 + 256M PLE RamCache + vision=int4）
+# 如偏重短中文交互速度，可额外加 --draft-tokens 6（解耦后仍保留 wide=127 突发）
 MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 \
 LD_LIBRARY_PATH=/path/to/cuda122/lib64 \
 ./seppia serve /path/to/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S.gguf \
   --vision /path/to/mmproj-Swift-Qwen4-35B-A3B-LiberShift-F16.gguf \
   --drafter dflash2 --drafter-path /path/to/Qwen4-35B-A3B-DFlash2-Agent \
-  --draft-tokens 6 --ple-io direct --ple-cache 256M \
+  --ple-io direct --ple-cache 256M \
   --quant kv=seal4,vision=int4 --ctx 262144 \
   --thinking-answer-reserve 512 --thinking-loop-guard on \
   --kv-disk off --kv-host-budget off --no-kv-grow --no-qcache \
