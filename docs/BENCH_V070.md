@@ -83,3 +83,17 @@ Measured on the same NVIDIA DRIVE Orin P3663 hardware profile (`28.73 GiB`, `Swa
 | Post-short `MemAvailable` | `1,715 MiB` | `2,054 MiB` | **`2,655 MiB`** | Zero page-cache thrash |
 
 **Takeaway for `13.11 GiB` PLE + `MTP`:** Setting `--ple-cache 256M` (`2,917,776` slots) with `MALLOC_MMAP_THRESHOLD_=131072` prevents lazy `RamCache` fault growth from crowding out unified RAM at `192K` context (keeping `min_MemAvail = 1,898 MiB`), while `--min-confidence 0.75` and `--draft-tokens 6` trade `-6.1%` code speed for `+10.6%` faster Chinese decode (`67.45 → 74.61 tok/s`) on Orin's 16 SMs.
+
+---
+
+## 6. Post-Merge Verification Matrix on `5a16f30e` (PR #232 + Runtime Tuning, T1–T5)
+
+After merging upstream `5a16f30e` (PR #232) with our `/v1/stats` live `active_job` patch, five targeted verification suites were run on the same DRIVE Orin P3663 (`UD-IQ4_XS`, `256K kv=seal4`, `temperature=0, seed=42`, Cold = `drop_caches=3`):
+
+| Test | Configuration | Key Result | Memory / Stability |
+| :--- | :--- | :--- | :--- |
+| **T1 (PR #232 gate)** | MTP default `d=7`, `direct 512mb` | Cold `68.59` / Warm `75.58 tok/s` (`~3%` slower than `d=6`) | **`0` `bump: overflow`**, `0 vmm_fallback`, NIAH `2/2`, live `/v1/stats` `active_job` verified |
+| **T2a/T2b (MTP `tau`)** | MTP `d=6`, `256mb` + `MALLOC_ARENA_MAX=2` + `MALLOC_MMAP_THRESHOLD_=131072` | `tau=0.75` best: Cold **`73.11 / 76.70`**, Warm **`80.16 / 83.85`** (beats `0.70` `71.97 / 79.11` and default `0.80` `70.70 / 77.94`) | 192K `min_MemAvail = 1,951.2 MiB`, `0` errors |
+| **T3a/T3b/T3c (`DFlash2-Agent`)** | `DFlash2-Agent d=6` + `MALLOC_*` (`256mb` vs `512mb`, `tau=0.80` vs `0.75`) | `512mb` Warm **`91.40 / 102.87`** (vs `256mb` `91.03 / 102.41`), 192K T2 **`115.19 tok/s`**; `tau=0.75` has **zero effect** on parallel-block DFlash2 (`91.37` vs `91.40`, identical `spec`) | `512mb` + `MALLOC_*`: single-192K **`min_MemAvail = 1,973.4 MiB`** (`64K+192K` back-to-back `256mb` `1,771.8 MiB` vs `512mb` `1,757.0 MiB`); block `scheduler=none` `<0.3%` diff |
+| **T4 (`vision=int4` vs `int8`)** | Fresh-start A/B on `mmproj-BF16.gguf` | `vision_test.png` **5/5** with character-for-character identical Chinese/English/digit OCR; hot decode `137.51` vs `128.94 tok/s` | **`+145.0 MiB` `MemAvailable`** (`-189.3 MiB` VRAM: `24,608.9` vs `24,798.2 MiB`) |
+| **T5 (Thinking guardrails)** | `--thinking-answer-reserve 512 --thinking-loop-guard on` (`reasoning_effort=high`, `max_tokens=768`) | Baseline `reserve=0` spent `768/768` in thinking → `0` content chars; `reserve=512` auto-closed `</think>` at `523` tokens and produced complete structured Markdown (`96.11 tok/s`) | `0` errors |

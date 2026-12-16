@@ -52,7 +52,7 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive TZ=UTC
               rm -f /etc/apt/sources.list.d/cuda*.list
               apt-get update
-              apt-get install -y --no-install-recommends ca-certificates curl gnupg software-properties-common ninja-build binutils file
+              apt-get install -y --no-install-recommends ca-certificates curl git gnupg software-properties-common ninja-build binutils file
               curl -fsSL https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg
               echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ focal main" > /etc/apt/sources.list.d/kitware.list
               add-apt-repository -y ppa:ubuntu-toolchain-r/test
