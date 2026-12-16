@@ -97,3 +97,26 @@ After merging upstream `5a16f30e` (PR #232) with our `/v1/stats` live `active_jo
 | **T3a/T3b/T3c (`DFlash2-Agent`)** | `DFlash2-Agent d=6` + `MALLOC_*` (`256mb` vs `512mb`, `tau=0.80` vs `0.75`) | `512mb` Warm **`91.40 / 102.87`** (vs `256mb` `91.03 / 102.41`), 192K T2 **`115.19 tok/s`**; `tau=0.75` has **zero effect** on parallel-block DFlash2 (`91.37` vs `91.40`, identical `spec`) | `512mb` + `MALLOC_*`: single-192K **`min_MemAvail = 1,973.4 MiB`** (`64K+192K` back-to-back `256mb` `1,771.8 MiB` vs `512mb` `1,757.0 MiB`); block `scheduler=none` `<0.3%` diff |
 | **T4 (`vision=int4` vs `int8`)** | Fresh-start A/B on `mmproj-BF16.gguf` | `vision_test.png` **5/5** with character-for-character identical Chinese/English/digit OCR; hot decode `137.51` vs `128.94 tok/s` | **`+145.0 MiB` `MemAvailable`** (`-189.3 MiB` VRAM: `24,608.9` vs `24,798.2 MiB`) |
 | **T5 (Thinking guardrails)** | `--thinking-answer-reserve 512 --thinking-loop-guard on` (`reasoning_effort=high`, `max_tokens=768`) | Baseline `reserve=0` spent `768/768` in thinking → `0` content chars; `reserve=512` auto-closed `</think>` at `523` tokens and produced complete structured Markdown (`96.11 tok/s`) | `0` errors |
+
+---
+
+## 7. `LiberShift-MACaQ-R-Q4_K_S` (`13.11 GiB PLE`) A/B: Built-in `MTP` vs `DFlash2-Agent`
+
+Tested on DRIVE Orin P3663 (`28.73 GiB`, `256K kv=seal4, vision=int4`, `--ple-io direct --draft-tokens 6`, `temperature=0, seed=42`) using the synced `5a16f30e` + `/v1/stats` build (`DFlash2-Agent`: `dari-ai/Qwen4-35B-A3B-DFlash2-Agent`, `heap=358.8 MiB`, `codebooks=123.1 MiB int8`):
+
+| Mode & Task | `MTP` (`256M, tau=0.75`) | **`DFlash2-Agent` (`256M`)** | `DFlash2-Agent` (`512M`) | `DF2 256M` vs `MTP` |
+|---|---:|---:|---:|---:|
+| Idle VRAM / `MemAvailable` | `24.48 GiB` / `4,500 MiB` | **`24.26 GiB` / `4,554 MiB`** | `24.26 GiB` / `4,553 MiB` | `-220 MiB` VRAM |
+| Thinking `ZH_COLD` (256) | **`67.07 tok/s`** (`tpr=2.22`) | `64.65 tok/s` (`tpr=1.78`) | `64.68 tok/s` (`tpr=1.78`) | `-3.6%` |
+| Thinking `ZH_WARM` (256) | **`74.49 tok/s`** (`tpr=2.09`) | `72.75 tok/s` (`tpr=1.78`) | `72.92 tok/s` (`tpr=1.78`) | `-2.3%` |
+| Thinking `CODE_WARM` (256) | **`87.41 tok/s`** (`tpr=2.52`) | `83.37 tok/s` (`tpr=2.24`) | `83.48 tok/s` (`tpr=2.24`) | `-4.6%` |
+| Thinking `AGENT_JSON` (384) | `90.23 tok/s` (`tpr=2.68`) | `93.14 tok/s` (`tpr=2.62`) | **`93.23 tok/s`** (`tpr=2.62`) | **`+3.2%`** |
+| Thinking `MATH_WARM` (384) | `119.90 tok/s` (`tpr=3.87`) | `150.96 tok/s` (`tpr=4.45`) | **`151.05 tok/s`** (`tpr=4.45`) | **`+25.9%`** |
+| `PREFILL_4K` (pref / dec) | `2,038.8` / `56.57 tok/s` | **`2,052.4` / `61.07 tok/s`** | `2,054.8` / `59.42 tok/s` | **`+8.0%` dec** |
+| `VISION_QA` (64x64 test) | **`108.93 tok/s`** (`0.164s`, PASS) | `100.06 tok/s` (`0.165s`, PASS) | `100.17 tok/s` (`0.166s`, PASS) | `-8.1%` |
+| **`CTX_192K` (`190,422 tok`)** | `1,711.9` / `61.82 tok/s`<br>*(`minMem 1,898 MiB`)* | **`1,722.9` / `77.24 tok/s`**<br>*(`minMem 1,725 MiB`)* | `1,726.4` / `73.07 tok/s`<br>*(`minMem 1,689 MiB`)* | **`+24.9%` dec** |
+| Non-Thinking `ZH_NT` (256) | `71.65 tok/s` (`acc=1.71`) | **`86.80 tok/s`** (`acc=2.00`) | — (`c=0`: `72.72`) | **`+21.1%`** |
+| Non-Thinking `CODE_NT` (256) | `99.86 tok/s` (`acc=2.11`) | `106.30 tok/s` (`acc=2.07`) | — (`c=0`: **`111.36`**) | **`+6.4%`** |
+| Non-Thinking `MATH_NT` (384) | `109.41 tok/s` (`acc=2.87`) | **`120.82 tok/s`** (`acc=2.72`) | — (`c=0`: `111.73`) | **`+10.4%`** |
+
+**Takeaway:** On high-PLE fine-tuned checkpoints (`13.11 GiB Q5_0`), `--ple-cache 256M` outperforms `512M` at `192K` (`77.24 vs 73.07 tok/s`, `min_MemAvail 1,725 vs 1,689 MiB`), and `DFlash2-Agent` delivers `+10% ~ +26%` speedups on non-thinking dialogue, math, and `192K` long context with lower idle VRAM.
