@@ -10,3 +10,5 @@ Patch Notes:
   - Unified memory non-VMM fallback, MemAvailable budget, zero MoE pin budget, auto host KV parking guard
   - CUDA 12.2 / Ubuntu 20.04 compat: std::to_array -> std::array, IORING_OP_READ=22 (Linux 5.4 header), <format> -> spdlog/fmt
   - Live /v1/stats active_job telemetry (phase, prompt_tokens, generated_tokens, decode_tok_s, real-time kv.used_tokens)
+  - Unlock DFlash2 8-node tree verify under --ple-io direct/mmap via TreeSpec host PLE lookup
+  - Decouple hybrid drafter --draft-tokens (< 15) from suffix wide_max_tokens (preserve 15..127 wide bursts)
