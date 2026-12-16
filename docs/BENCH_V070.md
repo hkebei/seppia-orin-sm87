@@ -144,3 +144,26 @@ Tested on DRIVE Orin P3663 (`28.73 GiB`, `256K kv=seal4, vision=int4`, `--ple-io
 2. **P0-2 boundary & parity fixes**: Unified `k_wide_min_draft_tokens = 15` across `SuffixHybridMixin` and `WideVerifyPolicy` (fixing `--draft-tokens 8..14` silently disabling wide suffix bursts); extracted shared `__host__ __device__` `ple_hash.h` enforcing `p >= 0 && p < node` on both CPU and GPU (`tests/orin/ple_hash_test.cu` verified `0 failures` on Orin `sm_87`).
 3. **P1-1 AIMD window preservation**: Replacing the hard `tree_wide_win_ = 8` reset in `HybridDFlash2` with `std::max(8, tree_wide_win_ / 2)` recovered `VERBATIM_CODE` tree `tpr` from `53.23` (`375.63 tok/s`) to **`57.67` (`383.41–384.69 tok/s`)**.
 4. **Deployment trade-off on `UD-IQ4_XS`**: Keep `--draft-tokens 6 --ple-cache 512mb` for balanced daily Chinese + coding/editing (`57.5–60.8 tok/s` Chinese + `351–363 tok/s` wide bursts); omit `--draft-tokens` (`TREE_AUTO`, `512mb`) when prioritizing `192K` multi-turn speed (`127.49 tok/s`), verbatim reuse (`384 tok/s`), and maximum `192K` memory headroom (`2,535 MiB`).
+
+---
+
+## 9. `qwen4_seg`: Qwen4 248K Segmented `compact_q4` Shortlist (`LiberShift Q4_K_S`, `91ff267`)
+
+Reorganized non-EXL3 Qwen4 draft shortlists from contiguous prefixes (`65,536 / 98,304 / 151,552`) to 16-row aligned nested segments (`66,560 / 92,192 / 119,200 / 248,320`), packing `[0, 65536)` + `[247808, 248320)` + `[95712, 121344)` + `[121344, 148352)` (`118,688` rows, `106.8 MiB`) into `compact_q4_buf_` via row-mapped `repack_q6k_to_q4_tiles` so Chinese never falls back onto `151K` `Q6_K`:
+
+| Mode & Task (`LiberShift Q4_K_S`, `256M`, `temp=0, seed=42`) | `PLAIN` (`none`) | `LEGACY_D6` (`prefix`, `-d 6`) | `SEG_D6` (`qwen4_seg`, `-d 6`) | `LEGACY_TREE` (`prefix`, `TREE`) | **`SEG_TREE` (`91ff267`, `TREE`)** |
+|---|---:|---:|---:|---:|---:|
+| Non-Thinking `ZH_NT` (256) | `57.77 t/s` | `82.72 t/s` | **`91.28–91.70 t/s`** | `75.55 t/s` | **`90.43–90.62 t/s`** (`tpr 3.19`) |
+| Thinking `ZH_THINK` (512) | `57.05 t/s` | `67.51 t/s` | `71.28–71.48 t/s` | `65.63 t/s` | **`75.64–75.72 t/s`** (`tpr 2.61`) |
+| Non-Thinking `CODE_NT` (256) | `58.66 t/s` | `104.87 t/s` | `104.87 t/s` | `106.30 t/s` | **`106.45 t/s`** (`tpr 3.81`) |
+| Non-Thinking `MATH_NT` (256) | `59.29 t/s` | `137.59 t/s` | `137.30 t/s` | `161.03 t/s` | **`160.72 t/s`** (`tpr 5.76`) |
+| Code Edit `COPY_EDIT` (300) | — | `188.10 t/s` | `188.08 t/s` | — | **`232.10 t/s`** (`tpr 15.74`) |
+| Verbatim Code `VERBATIM_CODE` (291) | — | **`402.70 t/s`** | `402.16 t/s` | — | `395.49 t/s` (`tpr 36.38`) |
+| `64K` Prefill / Dec (`64,023 tok`) | — | — | — | — | **`1,904.5 / 89.07 t/s`** (`MemAvail 2,585.8 MiB`) |
+| `210K` NIAH (`210,047 tok`) | — | — | — | — | **`1,730.2 / 60.54 t/s`** (`MemAvail 2,071.5 MiB`, PASS) |
+| Idle / End `MemAvailable` | `3,643.7 MiB` | `2,548.3 MiB` | `2,603.0 MiB` | `2,907.5 MiB` | **`2,935.5 MiB`** |
+
+**Verified trade-off checks:**
+1. **`draft=int4` vs `int8` (`91ff267` `TREE`)**: `draft=int4` saved `0.3 ms/round` (`35.2 -> 34.9 ms`) and `148 MiB` heap+codebooks, but dropped `ZH_THINK` (`75.72 -> 66.75 tok/s`) and `MATH_NT` (`160.72 -> 153.98 tok/s`); default `draft=int8` remains strictly better overall.
+2. **`--ple-cache 512M` vs `256M` (`91ff267` `TREE`)**: `512M` showed no speed advantage on `LiberShift` (`ZH_NT 90.26 vs 90.62`, `ZH_THINK 75.46 vs 75.64`) while costing `256 MiB` RAM, so `256M` remains optimal.
+3. **Dual-graph runtime Tree<->Walk switching (`b7486f7`)**: Verified slower than single-graph `SEG_TREE` on `ZH_NT` (`83.50 vs 90.62`), `ZH_THINK` (`70.55 vs 75.72`), and `CODE_NT` (`105.58 vs 106.45`) while reducing `MemAvailable` by `~440–495 MiB`, confirming `13ea05e` single-graph pure `TREE_AUTO` as the best default.
