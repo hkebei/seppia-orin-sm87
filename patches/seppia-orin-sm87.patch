@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index de5a7e3..0a229a2 100644
+index 00cb36f..2d0af91 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -6,6 +6,7 @@ option(SEPPIA_ENABLE_CUDA "Build CUDA backend, kernels, and GPU tests" ON)
@@ -25,7 +25,7 @@ index de5a7e3..0a229a2 100644
  if(MSVC)
    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/Zc:__cplusplus;/bigobj>")
    add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
-@@ -280,7 +289,7 @@ if(SEPPIA_ENABLE_CUDA)
+@@ -308,7 +317,7 @@ if(SEPPIA_ENABLE_CUDA)
      src/core/memory.cpp
      src/core/uploader.cpp
    )
@@ -34,7 +34,15 @@ index de5a7e3..0a229a2 100644
    if(SEPPIA_HAS_SM120A_ENABLED)
      set(_seppia_120_defs SEPPIA_HAS_SM120A=1)
      if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "12.9")
-@@ -601,7 +610,7 @@ if(SEPPIA_BUILD_TESTS)
+@@ -572,6 +581,7 @@ if(SEPPIA_ENABLE_CUDA)
+         seppia_text
+         seppia_image
+         seppia_engine_cuda
++        spdlog::spdlog
+       )
+       if(WIN32)
+         target_sources(seppia PRIVATE src/cli/seppia.manifest)
+@@ -699,7 +709,7 @@ if(SEPPIA_BUILD_TESTS)
    if(SEPPIA_ENABLE_CUDA)
      if(NOT WIN32)
        add_executable(vram_balloon tools/vram_balloon.cu)
@@ -44,7 +52,7 @@ index de5a7e3..0a229a2 100644
      endif()
  
 diff --git a/CMakePresets.json b/CMakePresets.json
-index 1219034..20b5cf1 100644
+index a7433be..102845a 100644
 --- a/CMakePresets.json
 +++ b/CMakePresets.json
 @@ -66,6 +66,17 @@
@@ -77,10 +85,10 @@ index 1219034..20b5cf1 100644
        "name": "release",
        "configurePreset": "release"
 diff --git a/include/seppia/draft.h b/include/seppia/draft.h
-index 0ce4b1f..d0da90e 100644
+index 28220eb..4bcbe06 100644
 --- a/include/seppia/draft.h
 +++ b/include/seppia/draft.h
-@@ -25,14 +25,14 @@ enum class Kind : uint8_t {
+@@ -26,14 +26,14 @@ enum class Kind : uint8_t {
      hybrid,
  };
  
@@ -117,10 +125,10 @@ index 65db587..388bf4b 100644
  constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
  
 diff --git a/include/seppia/engine.h b/include/seppia/engine.h
-index 97c3ce1..9321c73 100644
+index 1a22d0d..084f55a 100644
 --- a/include/seppia/engine.h
 +++ b/include/seppia/engine.h
-@@ -89,12 +89,12 @@ enum class ReuseMode : uint8_t {
+@@ -94,12 +94,12 @@ enum class ReuseMode : uint8_t {
      parked,
  };
  
@@ -135,7 +143,7 @@ index 97c3ce1..9321c73 100644
  
  constexpr std::string_view name_of(ReuseMode m) noexcept { return lookup_name(k_reuse_names, m); }
  
-@@ -105,12 +105,12 @@ enum class FinishReason : uint8_t {
+@@ -110,12 +110,12 @@ enum class FinishReason : uint8_t {
      cancelled,
  };
  
@@ -150,6 +158,21 @@ index 97c3ce1..9321c73 100644
  
  constexpr std::string_view name_of(FinishReason r) noexcept { return lookup_name(k_finish_names, r); }
  
+@@ -186,12 +186,12 @@ enum class PleIoPreference : uint8_t {
+ };
+ 
+ inline constexpr auto k_ple_io_names =
+-    std::to_array<std::pair<std::string_view, PleIoPreference>>({
++    std::array<std::pair<std::string_view, PleIoPreference>, 4>{{
+         {"auto", PleIoPreference::auto_pick},
+         {"direct", PleIoPreference::direct},
+         {"mmap", PleIoPreference::mmap},
+         {"ram", PleIoPreference::ram},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(PleIoPreference p) noexcept {
+     return lookup_name(k_ple_io_names, p);
 diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
 index 89f3604..fb86822 100644
 --- a/include/seppia/gpu.h
@@ -183,7 +206,7 @@ index 89f3604..fb86822 100644
  enum class CtxMode : uint8_t {
      fixed,
 diff --git a/include/seppia/kv.h b/include/seppia/kv.h
-index e14cd59..efcbdee 100644
+index f7172a3..87827b4 100644
 --- a/include/seppia/kv.h
 +++ b/include/seppia/kv.h
 @@ -28,7 +28,7 @@ enum class Format : uint8_t {
@@ -205,19 +228,19 @@ index e14cd59..efcbdee 100644
  inline constexpr int k_max_full_visits = 128;
  inline constexpr int k_seal_sink_tokens = 128;
 diff --git a/include/seppia/weights.h b/include/seppia/weights.h
-index e183d4c..351b000 100644
+index 392ef74..4ff3c0d 100644
 --- a/include/seppia/weights.h
 +++ b/include/seppia/weights.h
-@@ -58,7 +58,7 @@ enum class DenseFormat : uint8_t {
+@@ -67,7 +67,7 @@ enum class DenseFormat : uint8_t {
      exl3,
  };
  
 -inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view, DenseFormat>>({
-+inline constexpr auto k_dense_names = std::array<std::pair<std::string_view, DenseFormat>, 14>{{
++inline constexpr auto k_dense_names = std::array<std::pair<std::string_view, DenseFormat>, 16>{{
      {"bf16", DenseFormat::bf16},
      {"fp8", DenseFormat::fp8},
      {"int8", DenseFormat::int8},
-@@ -73,11 +73,11 @@ inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view,
+@@ -84,11 +84,11 @@ inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view,
      {"iq4_xs", DenseFormat::iq4_xs},
      {"mxfp4", DenseFormat::mxfp4},
      {"exl3", DenseFormat::exl3},
@@ -227,11 +250,11 @@ index e183d4c..351b000 100644
  using kernels::ExpertFormat;
  
 -inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view, ExpertFormat>>({
-+inline constexpr auto k_expert_names = std::array<std::pair<std::string_view, ExpertFormat>, 15>{{
++inline constexpr auto k_expert_names = std::array<std::pair<std::string_view, ExpertFormat>, 18>{{
      {"nvfp4", ExpertFormat::nvfp4},
      {"mxfp8", ExpertFormat::mxfp8},
      {"bf16", ExpertFormat::bf16},
-@@ -93,7 +93,7 @@ inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view,
+@@ -107,7 +107,7 @@ inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view,
      {"iq4_xs", ExpertFormat::iq4_xs},
      {"mxfp4", ExpertFormat::mxfp4},
      {"exl3", ExpertFormat::exl3},
@@ -240,7 +263,7 @@ index e183d4c..351b000 100644
  
  enum class Exl3DenseMode : uint8_t {
      native = 0,
-@@ -101,10 +101,10 @@ enum class Exl3DenseMode : uint8_t {
+@@ -115,10 +115,10 @@ enum class Exl3DenseMode : uint8_t {
  };
  
  inline constexpr auto k_exl3_dense_names =
@@ -252,7 +275,160 @@ index e183d4c..351b000 100644
 +    }};
  
  using kernels::Exl3Codebook;
- using kernels::GateUpLayout;
+ using kernels::ExpertLayout;
+diff --git a/src/cli/doctor.h b/src/cli/doctor.h
+index 5d6faa6..5ef80f3 100644
+--- a/src/cli/doctor.h
++++ b/src/cli/doctor.h
+@@ -10,7 +10,17 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
++#if __has_include(<format>)
+ #include <format>
++namespace seppia::cli {
++namespace fmt_compat = std;
++}
++#else
++#include <spdlog/fmt/fmt.h>
++namespace seppia::cli {
++namespace fmt_compat = fmt;
++}
++#endif
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -129,7 +139,7 @@ struct DoctorReport {
+ namespace detail {
+ 
+ inline std::string fmt_gb_u64(std::uint64_t bytes) {
+-    return std::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
++    return fmt_compat::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+ }
+ 
+ inline nlohmann::ordered_json gpu_report_json(const DoctorReport& r) {
+@@ -224,44 +234,44 @@ inline nlohmann::ordered_json history_report_json(const DoctorHistoryReport& h)
+ 
+ inline std::string format_build_value(const DoctorReport& r, std::string_view sep) {
+     const std::string cuda_str =
+-        r.build.cuda_toolkit.empty() ? std::string("CUDA unknown") : std::format("CUDA {}", r.build.cuda_toolkit);
++        r.build.cuda_toolkit.empty() ? std::string("CUDA unknown") : fmt_compat::format("CUDA {}", r.build.cuda_toolkit);
+     const bool l2_on = r.build.l2_hints && (!r.cuda_ok || r.has_l2_evict_first);
+     std::string l2_reason = !r.build.l2_hints ? r.build.l2_hints_reason : r.l2_evict_first_reason;
+     if (l2_reason.empty()) l2_reason = "needs CUDA 13.4+ toolkit";
+-    std::string out = std::format("{}{}{}", cuda_str, sep,
+-                                  l2_on ? std::string("l2_hints=on") : std::format("l2_hints=off ({})", l2_reason));
++    std::string out = fmt_compat::format("{}{}{}", cuda_str, sep,
++                                         l2_on ? std::string("l2_hints=on") : fmt_compat::format("l2_hints=off ({})", l2_reason));
+     const std::string drv = gpu::format_cuda_version(r.driver_version);
+     const std::string rt = gpu::format_cuda_version(r.runtime_version);
+-    if (!drv.empty()) out += std::format("{}driver {}", sep, drv);
+-    if (!rt.empty() && rt != r.build.cuda_toolkit) out += std::format("{}runtime {}", sep, rt);
+-    if (r.has_sm120a_build || r.has_sm120a) out += std::format("{}sm120a", sep);
+-    if (r.cuda_ok && r.has_pdl) out += std::format("{}pdl", sep);
++    if (!drv.empty()) out += fmt_compat::format("{}driver {}", sep, drv);
++    if (!rt.empty() && rt != r.build.cuda_toolkit) out += fmt_compat::format("{}runtime {}", sep, rt);
++    if (r.has_sm120a_build || r.has_sm120a) out += fmt_compat::format("{}sm120a", sep);
++    if (r.cuda_ok && r.has_pdl) out += fmt_compat::format("{}pdl", sep);
+     return out;
+ }
+ 
+ inline std::string format_model_value(const DoctorModelReport& m, std::string_view sep) {
+     const std::string path_str =
+         os::path_utf8(m.exists && !m.resolved_path.empty() ? m.resolved_path : m.requested_path);
+-    if (!m.exists) return std::format("{} (not found)", path_str);
++    if (!m.exists) return fmt_compat::format("{} (not found)", path_str);
+     if (!m.ok) {
+-        return std::format("{} (invalid: {})", path_str,
+-                           m.error.empty() ? std::string_view("unreadable") : std::string_view(m.error));
++        return fmt_compat::format("{} (invalid: {})", path_str,
++                                  m.error.empty() ? std::string_view("unreadable") : std::string_view(m.error));
+     }
+     const std::string fam = m.family.empty() ? std::string("unknown") : m.family;
+-    std::string out = std::format("{} [{}{}{}]", path_str, fam, sep, m.is_gguf ? "gguf" : "safetensors");
+-    if (!m.is_gguf && !m.chat_template.empty()) out += std::format("{}template={}", sep, m.chat_template);
+-    if (m.has_mtp) out += std::format("{}mtp={}", sep, m.mtp);
+-    if (!m.dflash2_path.empty()) out += std::format("{}dflash2={}", sep, os::path_utf8(m.dflash2_path.filename()));
+-    if (!m.mmproj_path.empty()) out += std::format("{}mmproj={}", sep, os::path_utf8(m.mmproj_path.filename()));
+-    if (!m.ple_env.empty()) out += std::format("{}ple={}", sep, m.ple_env);
++    std::string out = fmt_compat::format("{} [{}{}{}]", path_str, fam, sep, m.is_gguf ? "gguf" : "safetensors");
++    if (!m.is_gguf && !m.chat_template.empty()) out += fmt_compat::format("{}template={}", sep, m.chat_template);
++    if (m.has_mtp) out += fmt_compat::format("{}mtp={}", sep, m.mtp);
++    if (!m.dflash2_path.empty()) out += fmt_compat::format("{}dflash2={}", sep, os::path_utf8(m.dflash2_path.filename()));
++    if (!m.mmproj_path.empty()) out += fmt_compat::format("{}mmproj={}", sep, os::path_utf8(m.mmproj_path.filename()));
++    if (!m.ple_env.empty()) out += fmt_compat::format("{}ple={}", sep, m.ple_env);
+     return out;
+ }
+ 
+ inline std::string format_cache_value(const DoctorCacheEntry& c, std::string_view sep) {
+-    std::string out = std::format("{}{}{}{}{} files ({})", os::path_utf8(c.dir), sep,
+-                                  c.writable ? "writable" : "read-only", sep, c.files.size(),
+-                                  fmt_gb_u64(c.total_bytes));
+-    if (c.free_bytes > 0) out += std::format("{}{} free", sep, fmt_gb_u64(c.free_bytes));
++    std::string out = fmt_compat::format("{}{}{}{}{} files ({})", os::path_utf8(c.dir), sep,
++                                         c.writable ? "writable" : "read-only", sep, c.files.size(),
++                                         fmt_gb_u64(c.total_bytes));
++    if (c.free_bytes > 0) out += fmt_compat::format("{}{} free", sep, fmt_gb_u64(c.free_bytes));
+     if (!c.files.empty()) {
+         out += " [";
+         const std::size_t show = std::min<std::size_t>(c.files.size(), 3);
+@@ -281,10 +291,10 @@ inline std::string format_history_value(const DoctorHistoryReport& h, std::strin
+         if (h.has_opencode_db && !h.sqlite_ok) tags += ", no libsqlite3";
+         oc += " (" + tags + ")";
+     }
+-    std::string out = std::format("opencode={}{}claude={}", oc, sep, h.has_claude ? "ok" : "none");
++    std::string out = fmt_compat::format("opencode={}{}claude={}", oc, sep, h.has_claude ? "ok" : "none");
+     if (!h.suffix_corpus_env.empty()) {
+-        out += std::format("{}corpus_env={} ({})", sep, os::path_utf8(h.suffix_corpus_env),
+-                           h.has_suffix_corpus_env ? "ok" : "missing");
++        out += fmt_compat::format("{}corpus_env={} ({})", sep, os::path_utf8(h.suffix_corpus_env),
++                                  h.has_suffix_corpus_env ? "ok" : "missing");
+     }
+     return out;
+ }
+@@ -313,29 +323,29 @@ inline nlohmann::ordered_json to_json(const DoctorReport& r) {
+ inline std::string format_doctor_text(const DoctorReport& r, bool is_colour) {
+     namespace pal = palette;
+     const std::string_view sep = is_colour ? " \xc2\xb7 " : " | ";
+-    const std::string mark = is_colour ? std::format("  {}  ", pal::sfumato_mark) : std::string("  .:=#  ");
++    const std::string mark = is_colour ? fmt_compat::format("  {}  ", pal::sfumato_mark) : std::string("  .:=#  ");
+     auto row = [&](int idx, std::string_view label, const std::string& value) {
+         const std::string_view g = (idx < 4) ? std::string_view(mark) : std::string_view("        ");
+-        return is_colour ? std::format("{}{}{:<10}{}  {}{}{}\n", g, pal::smoke500, label, pal::reset,
+-                                       pal::bone100, value, pal::reset)
+-                         : std::format("{}{:<10}  {}\n", g, label, value);
++        return is_colour ? fmt_compat::format("{}{}{:<10}{}  {}{}{}\n", g, pal::smoke500, label, pal::reset,
++                                              pal::bone100, value, pal::reset)
++                         : fmt_compat::format("{}{:<10}  {}\n", g, label, value);
+     };
+ 
+-    std::string out = is_colour ? std::format("{}{}sfumato \xc2\xb7 seppia doctor{}  {}v{}{}\n",
+-                                              mark, pal::bone_bold, pal::reset, pal::smoke400, r.version, pal::reset)
+-                                : std::format("{}sfumato - seppia doctor  v{}\n", mark, r.version);
++    std::string out = is_colour ? fmt_compat::format("{}{}sfumato \xc2\xb7 seppia doctor{}  {}v{}{}\n",
++                                                     mark, pal::bone_bold, pal::reset, pal::smoke400, r.version, pal::reset)
++                                : fmt_compat::format("{}sfumato - seppia doctor  v{}\n", mark, r.version);
+     const std::string gpu_val =
+-        r.cuda_ok ? std::format("{} (sm_{}){}{} / {} free{}{}", r.gpu_name, r.cc, sep,
+-                                detail::fmt_gb_u64(r.vram_free_bytes), detail::fmt_gb_u64(r.vram_total_bytes),
+-                                sep, r.support_status)
++        r.cuda_ok ? fmt_compat::format("{} (sm_{}){}{} / {} free{}{}", r.gpu_name, r.cc, sep,
++                                       detail::fmt_gb_u64(r.vram_free_bytes), detail::fmt_gb_u64(r.vram_total_bytes),
++                                       sep, r.support_status)
+                   : (r.gpu_error.empty() ? std::string("not detected (CUDA device unavailable)")
+-                                         : std::format("not detected ({})", r.gpu_error));
++                                         : fmt_compat::format("not detected ({})", r.gpu_error));
+     out += row(1, "gpu", gpu_val);
+     out += row(2, "build", detail::format_build_value(r, sep));
+     out += row(3, "host",
+                r.ram_total_bytes > 0
+-                   ? std::format("{} / {} free RAM", detail::fmt_gb_u64(r.ram_avail_bytes),
+-                                 detail::fmt_gb_u64(r.ram_total_bytes))
++                   ? fmt_compat::format("{} / {} free RAM", detail::fmt_gb_u64(r.ram_avail_bytes),
++                                        detail::fmt_gb_u64(r.ram_total_bytes))
+                    : std::string("unknown"));
+ 
+     int next_row = 4;
 diff --git a/src/core/heap.cpp b/src/core/heap.cpp
 index 2a07c08..5fffaaa 100644
 --- a/src/core/heap.cpp
@@ -271,7 +447,7 @@ index 2a07c08..5fffaaa 100644
      std::size_t gran = 0;
      if (dl.api.mem_get_granularity(&gran, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) !=
 diff --git a/src/core/memory.cpp b/src/core/memory.cpp
-index c00101c..9314bc0 100644
+index ee71c34..57e902b 100644
 --- a/src/core/memory.cpp
 +++ b/src/core/memory.cpp
 @@ -8,6 +8,7 @@
@@ -282,7 +458,7 @@ index c00101c..9314bc0 100644
  #include <atomic>
  #include <cstring>
  #include <new>
-@@ -346,6 +347,26 @@ void MappedHost::reset() noexcept {
+@@ -359,6 +360,26 @@ void MappedHost::reset() noexcept {
      reserved_bytes_ = 0;
  }
  
@@ -310,10 +486,10 @@ index c00101c..9314bc0 100644
                                    std::string* error_out, const char* perf_key) {
      if (error_out) error_out->clear();
 diff --git a/src/core/memory.h b/src/core/memory.h
-index 4c419d7..c57ed66 100644
+index 133574c..ee0e29c 100644
 --- a/src/core/memory.h
 +++ b/src/core/memory.h
-@@ -128,6 +128,8 @@ constexpr bool fits_pin_quota(std::size_t bytes, std::size_t pinned_bytes, std::
+@@ -192,6 +192,8 @@ PinCheckResult check_pin_headroom_with_trim(std::size_t span_bytes, std::size_t
  
  }  // namespace detail
  
@@ -322,8 +498,112 @@ index 4c419d7..c57ed66 100644
  std::optional<PinnedHost> try_pin(std::size_t bytes,
                                    std::size_t headroom_bytes = k_default_pin_headroom_bytes,
                                    std::string* error_out = nullptr,
+diff --git a/src/core/os/fs.cpp b/src/core/os/fs.cpp
+index 14ad6be..445f1df 100644
+--- a/src/core/os/fs.cpp
++++ b/src/core/os/fs.cpp
+@@ -39,6 +39,7 @@
+ #include <unistd.h>
+ #if defined(__linux__) && defined(O_DIRECT)
+ #include <linux/io_uring.h>
++#include <linux/version.h>
+ #include <sys/syscall.h>
+ #endif
+ #endif
+@@ -269,7 +270,12 @@ struct DirectUring {
+             const uint32_t idx = tail & sq_mask;
+             struct io_uring_sqe& sqe = sqes[idx];
+             std::memset(&sqe, 0, sizeof(sqe));
++#if defined(IORING_OP_READ) || (defined(LINUX_VERSION_CODE) && defined(KERNEL_VERSION) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0))
+             sqe.opcode = IORING_OP_READ;
++#else
++            // Ubuntu 20.04 linux-libc-dev 5.4 predates IORING_OP_READ (22), supported by 5.6+ kernels.
++            sqe.opcode = 22;
++#endif
+             sqe.fd = fd;
+             sqe.off = static_cast<uint64_t>(batch[i].aligned_offset_bytes);
+             sqe.addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(batch[i].aligned_dst));
+diff --git a/src/core/perf.cpp b/src/core/perf.cpp
+index d2211a2..8482d2e 100644
+--- a/src/core/perf.cpp
++++ b/src/core/perf.cpp
+@@ -4,7 +4,17 @@
+ 
+ #include <atomic>
+ #include <cstdio>
++#if __has_include(<format>)
+ #include <format>
++namespace seppia {
++namespace fmt_compat = std;
++}
++#else
++#include <spdlog/fmt/fmt.h>
++namespace seppia {
++namespace fmt_compat = fmt;
++}
++#endif
+ #include <mutex>
+ #include <string>
+ 
+@@ -35,7 +45,7 @@ PerfSinkState& active_sink() {
+ std::string Gate::format() const {
+     if (!seen.load(std::memory_order_acquire)) return "N/A";
+     if (!off.load(std::memory_order_acquire)) return "ON";
+-    return std::format("OFF({})", reason_str());
++    return fmt_compat::format("OFF({})", reason_str());
+ }
+ 
+ std::string GraphStats::format() const {
+@@ -43,10 +53,10 @@ std::string GraphStats::format() const {
+     const int reps = replays.load(std::memory_order_relaxed);
+     const bool is_off = off.load(std::memory_order_acquire);
+     if (reps > 0) {
+-        if (is_off) return std::format("ON(replays={},partial={})", reps, reason_str());
+-        return std::format("ON(replays={})", reps);
++        if (is_off) return fmt_compat::format("ON(replays={},partial={})", reps, reason_str());
++        return fmt_compat::format("ON(replays={})", reps);
+     }
+-    if (is_off) return std::format("OFF({})", reason_str());
++    if (is_off) return fmt_compat::format("OFF({})", reason_str());
+     return "ON";
+ }
+ 
+@@ -94,7 +104,7 @@ std::string State::format_summary(const Summary& s) const {
+                                     static_cast<double>(s.spec_rounds)
+                               : 0.0;
+     const double total_s = s.prefill_s + s.decode_s;
+-    std::string line = std::format(
++    std::string line = fmt_compat::format(
+         "[seppia:perf] decode_graph={} spec_graph={} l2_hints={} prefill_gemm_pin={} "
+         "sliding_l2_split={} moe_mma={} kv_format={} reuse={} reused={} prefilled={} "
+         "generated={} accept={:.2f}/rnd prefill={:.3f}s decode={:.3f}s ttft={:.3f}s total={:.3f}s",
+@@ -103,7 +113,7 @@ std::string State::format_summary(const Summary& s) const {
+         s.prompt_tokens - s.reused_tokens, s.generated_tokens, accept, s.prefill_s, s.decode_s,
+         s.ttft_s, total_s);
+     if (s.vram_total_bytes > 0) {
+-        line += std::format(" vram={:.2f}/{:.2f}GiB",
++        line += fmt_compat::format(" vram={:.2f}/{:.2f}GiB",
+                             static_cast<double>(s.vram_used_bytes) / k_gib_bytes,
+                             static_cast<double>(s.vram_total_bytes) / k_gib_bytes);
+     }
+@@ -126,13 +136,13 @@ std::string State::format_warnings() const {
+     };
+     for (const auto& [name, g] : gates) {
+         if (g->warn_off.load(std::memory_order_acquire)) {
+-            add_warn(std::format("{}=OFF({})", name, g->reason_str()));
++            add_warn(fmt_compat::format("{}=OFF({})", name, g->reason_str()));
+         }
+     }
+     {
+         std::lock_guard<std::mutex> lk(notes_mu);
+         for (const auto& [tag, info] : notes) {
+-            add_warn(std::format("{}(x{}: {})", tag, info.first,
++            add_warn(fmt_compat::format("{}(x{}: {})", tag, info.first,
+                                  info.second.empty() ? std::string_view("fallback")
+                                                      : std::string_view(info.second)));
+         }
 diff --git a/src/engine/live.cpp b/src/engine/live.cpp
-index 13be15a..783f7cf 100644
+index b0747f5..ef2a717 100644
 --- a/src/engine/live.cpp
 +++ b/src/engine/live.cpp
 @@ -4,6 +4,7 @@
@@ -334,7 +614,7 @@ index 13be15a..783f7cf 100644
  #include "core/os.h"
  #include "core/parse.h"
  #include "core/perf.h"
-@@ -66,8 +67,8 @@ models::RuntimeConfig make_runtime_config(const ResolvedOptions& resolved, const
+@@ -68,8 +69,8 @@ models::RuntimeConfig make_runtime_config(const ResolvedOptions& resolved, const
          cfg.kv_grow = false;
          static std::once_flag vmm_warn_once;
          std::call_once(vmm_warn_once, [] {
@@ -345,7 +625,7 @@ index 13be15a..783f7cf 100644
          });
          perf::state().note("vmm_fallback",
                             "cuda: VMM unavailable on device; disabled --kv-grow");
-@@ -82,6 +83,10 @@ std::size_t free_vram_bytes() {
+@@ -84,6 +85,10 @@ std::size_t free_vram_bytes() {
      std::size_t free_bytes = 0;
      std::size_t total_bytes = 0;
      CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
@@ -357,7 +637,7 @@ index 13be15a..783f7cf 100644
  }
  
 diff --git a/src/models/common/model.h b/src/models/common/model.h
-index a32a9b0..128cc0a 100644
+index eff0ed4..5396841 100644
 --- a/src/models/common/model.h
 +++ b/src/models/common/model.h
 @@ -34,7 +34,7 @@ enum class ArchFamily : uint8_t {
@@ -379,10 +659,10 @@ index a32a9b0..128cc0a 100644
  constexpr std::string_view name_of(ArchFamily family) noexcept {
      return lookup_name(k_arch_family_names, family);
 diff --git a/src/models/qwen4/load.cpp b/src/models/qwen4/load.cpp
-index 12f51fc..3628404 100644
+index ddb3f18..b062865 100644
 --- a/src/models/qwen4/load.cpp
 +++ b/src/models/qwen4/load.cpp
-@@ -1947,10 +1947,23 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
+@@ -2500,10 +2500,23 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
          const std::size_t ram_budget = avail > headroom ? avail - headroom : 0;
          pin_budget = std::min(pin_budget, ram_budget);
      }
@@ -406,36 +686,16 @@ index 12f51fc..3628404 100644
      if (p.infeasible) {
          char limit_buf[32];
          if (pin_limit == std::numeric_limits<std::size_t>::max()) {
-@@ -2576,7 +2589,9 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
-             log::warn("qwen4: PLE n-gram table not found in checkpoint; "
-                       "running with PLE disabled (pass --ple-path to load external table)");
-         } else {
--            const bool can_uva = w->ple_table.is_single_shard() &&
-+            const bool ple_in_ram =
-+                !cuda::is_integrated() || env::flag("SEPPIA_PLE_PREFAULT").value_or(false);
-+            const bool can_uva = ple_in_ram && w->ple_table.is_single_shard() &&
-                                  w->ple_table.storage() == weights::Storage::iq4_nl &&
+@@ -3274,7 +3287,8 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
+                                  kernels_q4::supports_ple_uva_storage(w->ple_table.storage()) &&
                                   (w->ple_table.params().head_dim % 32) == 0;
+             const bool want_uva =
+-                cfg.ple_io == PleIoPreference::auto_pick || cfg.ple_io == PleIoPreference::ram;
++                (!cuda::is_integrated() && cfg.ple_io == PleIoPreference::auto_pick) ||
++                cfg.ple_io == PleIoPreference::ram;
              bool uva_ok = false;
-@@ -2648,11 +2663,16 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
-             }
-             if (!uva_ok) {
+             if (want_uva && can_uva) {
                  const std::size_t ple_bytes = w->ple_table.total_bytes();
--                if (select_ple_host_io_mode(ple_bytes) == PleIoMode::direct) {
-+                const bool force_buffered = env::flag("SEPPIA_PLE_BUFFERED").value_or(false);
-+                if (!force_buffered &&
-+                    (!ple_in_ram || select_ple_host_io_mode(ple_bytes) == PleIoMode::direct)) {
-                     const bool unbuffered = w->ple_table.enable_direct_io();
-                     perf::state().note(
-                         "ple_direct_io",
--                        "qwen4: host RAM tight; streaming PLE table via direct SSD reads");
-+                        ple_in_ram
-+                            ? "qwen4: host RAM tight; streaming PLE table via direct SSD reads"
-+                            : "qwen4: integrated GPU (unified memory); streaming PLE table via "
-+                              "direct SSD reads (SEPPIA_PLE_PREFAULT=1 keeps it in RAM)");
-                     char msg[192];
-                     std::snprintf(
-                         msg, sizeof(msg),
 diff --git a/src/tier/make.cpp b/src/tier/make.cpp
 index 83d0814..2c21951 100644
 --- a/src/tier/make.cpp

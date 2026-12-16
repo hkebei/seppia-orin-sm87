@@ -1,5 +1,5 @@
 [Unit]
-Description=Seppia v0.6.4 High-Performance Inference Server (Qwen4-35B-A3B 256K kv=seal4 + vision=int8 + MTP + Buffered PLE)
+Description=Seppia v0.7.0 High-Performance Inference Server (Qwen4-35B-A3B 256K kv=seal4 + vision=int4 + PLE Direct RamCache + MTP)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60
@@ -8,16 +8,20 @@ StartLimitBurst=5
 [Service]
 Type=simple
 Environment="HOME=/var/lib/llm/seppia"
-Environment="SEPPIA_PLE_BUFFERED=1"
-Environment="SEPPIA_PLE_PREFAULT=0"
+Environment="MALLOC_ARENA_MAX=2"
 Environment="LD_LIBRARY_PATH=/var/lib/llm/seppia/lib:/var/lib/llm/cuda122/lib64"
 WorkingDirectory=/var/lib/llm/seppia
+ExecStartPre=+/bin/mkdir -p /var/lib/llm/seppia/logs
+ExecStartPre=+/bin/sh -c 'echo none > /sys/block/vblkdev54/queue/scheduler 2>/dev/null || true'
 ExecStart=/var/lib/llm/seppia/bin/seppia serve \
-  /opt/m/llm/qwen4-gguf/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf \
-  --ple-path /opt/update/llm/qwen4-gguf/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
-  --vision /opt/m/llm/qwen4-gguf/mmproj-BF16.gguf \
+  /opt/update/llm/qwen4-gguf/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S.gguf \
+  --vision /opt/update/llm/qwen4-gguf/mmproj-Swift-Qwen4-35B-A3B-LiberShift-F16.gguf \
   --drafter mtp \
-  --quant kv=seal4,vision=int8 \
+  --draft-tokens 6 \
+  --min-confidence 0.75 \
+  --ple-io direct \
+  --ple-cache 1024M \
+  --quant kv=seal4,vision=int4 \
   --ctx 262144 \
   --kv-disk off \
   --kv-host-budget off \
@@ -30,6 +34,7 @@ ExecStart=/var/lib/llm/seppia/bin/seppia serve \
 Restart=on-failure
 RestartSec=10
 LimitNOFILE=65536
+TimeoutStartSec=900
 StandardOutput=journal
 StandardError=journal
 
