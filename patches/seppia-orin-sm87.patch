@@ -760,6 +760,119 @@ index eff0ed4..5396841 100644
  
  constexpr std::string_view name_of(ArchFamily family) noexcept {
      return lookup_name(k_arch_family_names, family);
+diff --git a/src/models/common/spec_helpers.h b/src/models/common/spec_helpers.h
+index cddf990..2f2403d 100644
+--- a/src/models/common/spec_helpers.h
++++ b/src/models/common/spec_helpers.h
+@@ -522,8 +522,10 @@ class SuffixHybridMixin : public Base {
+         : inner_(std::forward<Args>(inner_args)...),
+           suffix_(std::max(max_ctx_tokens, draft::k_suffix_hist_cap), placeholder_id),
+           placeholder_id_(placeholder_id),
+-          wide_max_tokens_(draft::wide_max_tokens(settings.max_tokens_explicit,
+-                                                  settings.max_tokens)) {
++          wide_max_tokens_((settings.max_tokens_explicit &&
++                            settings.max_tokens >= draft::k_suffix_aimd_min_tokens)
++                               ? std::min(settings.max_tokens, draft::k_suffix_wide_max_tokens)
++                               : draft::k_suffix_wide_max_tokens) {
+         if (settings.suffix_corpus_path.has_value()) {
+             suffix_.load_corpus(*settings.suffix_corpus_path);
+         }
+diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
+index 166964b..263ee07 100644
+--- a/src/models/qwen4/forward.cpp
++++ b/src/models/qwen4/forward.cpp
+@@ -521,7 +521,8 @@ bool Qwen4Runtime::next_layer_wants_hc_q8(int layer_idx, int end_layer, bool fus
+ }
+ 
+ void Qwen4Runtime::stage_ple_sync_slot(int slot, std::span<const int32_t> tokens,
+-                                       std::span<const int32_t> prev_tokens) {
++                                       std::span<const int32_t> prev_tokens,
++                                       std::span<const int8_t> tree_parents) {
+     if (!state_->has_ple || tokens.empty()) return;
+     SEPPIA_CHECK(slot == 0 || slot == 1, "qwen4: invalid PLE staging slot");
+     state_->ple_prefetch.wait_slot(slot);
+@@ -541,11 +542,11 @@ void Qwen4Runtime::stage_ple_sync_slot(int slot, std::span<const int32_t> tokens
+     if (n_rows <= k_stack_rows) {
+         std::array<int32_t, k_stack_rows> stack_ids{};
+         const std::span<int32_t> id_span(stack_ids.data(), n_rows);
+-        hash_tokens(pp, tokens, prev_tokens, id_span);
++        hash_tree_tokens(pp, tokens, tree_parents, prev_tokens, id_span);
+         weights_->ple_table.gather_rows_raw(id_span, host_dst);
+     } else {
+         std::vector<int32_t> row_ids(n_rows);
+-        hash_tokens(pp, tokens, prev_tokens, row_ids);
++        hash_tree_tokens(pp, tokens, tree_parents, prev_tokens, row_ids);
+         weights_->ple_table.gather_rows_raw(row_ids, host_dst);
+     }
+     if (state_->ple_dev_in_use[idx]) {
+@@ -1963,6 +1964,18 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+         }
+     } else if (ple_uva) {
+         upload_ple_prev_from_history();
++    } else if (state_->has_ple) {
++        CUDA_CHECK(cudaMemcpyAsync(state_->host_tree_spec_pinned, tree_spec_dev,
++                                   sizeof(kernels::TreeSpec), cudaMemcpyDeviceToHost,
++                                   stream_.get()));
++        cuda::sync_download(stream_.get());
++        stage_ple_tree_from_history(
++            0,
++            std::span<const int32_t>(state_->host_tree_spec_pinned->tokens,
++                                     static_cast<std::size_t>(m)),
++            std::span<const int8_t>(state_->host_tree_spec_pinned->parent,
++                                    static_cast<std::size_t>(m)));
++        state_->ple_ready_event[0].wait(stream_.get());
+     }
+ 
+     const bool use_graph = allow_graph && graphs_enabled_;
+@@ -2003,7 +2016,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+                          tree_spec_dev);
+     }
+ 
+-    if (state_->has_ple && !ple_uva && !is_tree) {
++    if (state_->has_ple && !ple_uva) {
+         state_->ple_consumed_event[0].record(stream_.get());
+         state_->ple_dev_in_use[0] = true;
+     }
+@@ -2035,6 +2048,14 @@ void Qwen4Runtime::stage_ple_from_history(int slot, std::span<const int32_t> tok
+         ple_history_prev(state_->token_history, weights_->ple_table.params().ngram_size));
+ }
+ 
++void Qwen4Runtime::stage_ple_tree_from_history(int slot, std::span<const int32_t> tokens,
++                                                 std::span<const int8_t> tree_parents) {
++    stage_ple_sync_slot(
++        slot, tokens,
++        ple_history_prev(state_->token_history, weights_->ple_table.params().ngram_size),
++        tree_parents);
++}
++
+ void Qwen4Runtime::commit_qsa_deferred(int keep_tokens, int round_pos, bool compact_tree,
+                                        Stream s) {
+     if (state_->num_full <= 0 || keep_tokens <= 0) return;
+diff --git a/src/models/qwen4/internal.h b/src/models/qwen4/internal.h
+index 894cc7e..e313bb3 100644
+--- a/src/models/qwen4/internal.h
++++ b/src/models/qwen4/internal.h
+@@ -385,6 +385,7 @@ struct State {
+     int64_t* host_pos_pinned = nullptr;
+     int32_t* host_ple_prev_ring = nullptr;
+     int ple_prev_ring_slot = 0;
++    kernels::TreeSpec* host_tree_spec_pinned = nullptr;
+     int32_t* host_out_token_pinned = nullptr;
+     kernels::head::AcceptResult* host_accept_pinned = nullptr;
+     int32_t* host_draft_count_pinned = nullptr;
+@@ -538,8 +539,11 @@ class Qwen4Runtime final : public ModelRuntime {
+     void grow_kv_mapped(int target_tokens);
+     void shrink_kv_mapped(int target_tokens);
+     void stage_ple_sync_slot(int slot, std::span<const int32_t> tokens,
+-                             std::span<const int32_t> prev_tokens);
++                             std::span<const int32_t> prev_tokens,
++                             std::span<const int8_t> tree_parents = {});
+     void stage_ple_from_history(int slot, std::span<const int32_t> tokens);
++    void stage_ple_tree_from_history(int slot, std::span<const int32_t> tokens,
++                                     std::span<const int8_t> tree_parents);
+     void submit_ple_prefetch(int slot, std::span<const int32_t> tokens,
+                              std::span<const int32_t> prev_tokens);
+     void upload_ple_prev_from_history();
 diff --git a/src/models/qwen4/load.cpp b/src/models/qwen4/load.cpp
 index ddb3f18..b062865 100644
 --- a/src/models/qwen4/load.cpp
@@ -798,6 +911,122 @@ index ddb3f18..b062865 100644
              bool uva_ok = false;
              if (want_uva && can_uva) {
                  const std::size_t ple_bytes = w->ple_table.total_bytes();
+diff --git a/src/models/qwen4/ple.cpp b/src/models/qwen4/ple.cpp
+index a1d4688..560b124 100644
+--- a/src/models/qwen4/ple.cpp
++++ b/src/models/qwen4/ple.cpp
+@@ -302,8 +302,10 @@ PleParams PleParams::from_bundle(const ModelConfig& cfg, const checkpoint::Bundl
+     return p;
+ }
+ 
+-void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
+-                 std::span<const int32_t> prev_tokens, std::span<int32_t> out_rows) noexcept {
++void hash_tree_tokens(const PleParams& params, std::span<const int32_t> tokens,
++                      std::span<const int8_t> tree_parents,
++                      std::span<const int32_t> prev_tokens,
++                      std::span<int32_t> out_rows) noexcept {
+     const int n_tokens = static_cast<int>(tokens.size());
+     const int n_gram = params.ngram_size;
+     const int n_heads = params.n_heads;
+@@ -311,6 +313,7 @@ void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
+     const int32_t eos = params.eos_token_id;
+     const int32_t fallback_tok = params.image_token_id != 0 ? params.image_token_id : eos;
+     const int n_prev = static_cast<int>(prev_tokens.size());
++    const bool use_tree = !tree_parents.empty() && static_cast<int>(tree_parents.size()) >= n_tokens;
+ 
+     for (int i = 0; i < n_tokens; ++i) {
+         std::array<int64_t, k_max_ple_ngram> ctx{};
+@@ -318,13 +321,24 @@ void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
+         ctx[0] = cur >= 0 ? static_cast<int64_t>(cur) : static_cast<int64_t>(fallback_tok);
+ 
+         bool cut = false;
++        int node = i;
++        int prev_back = 0;
+         for (int s = 1; s < n_gram; ++s) {
+             int32_t t = -1;
+             if (!cut) {
+-                if (i >= s) {
+-                    t = tokens[static_cast<std::size_t>(i - s)];
++                if (node >= 0) {
++                    if (use_tree) {
++                        const int p = static_cast<int>(tree_parents[static_cast<std::size_t>(node)]);
++                        node = (p >= 0 && p < n_tokens && p != node) ? p : -1;
++                    } else {
++                        --node;
++                    }
++                }
++                if (node >= 0) {
++                    t = tokens[static_cast<std::size_t>(node)];
+                 } else {
+-                    const int prev_idx = n_prev - (s - i);
++                    ++prev_back;
++                    const int prev_idx = n_prev - prev_back;
+                     if (prev_idx >= 0 && prev_idx < n_prev) {
+                         t = prev_tokens[static_cast<std::size_t>(prev_idx)];
+                     }
+@@ -354,6 +368,11 @@ void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
+     }
+ }
+ 
++void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
++                 std::span<const int32_t> prev_tokens, std::span<int32_t> out_rows) noexcept {
++    hash_tree_tokens(params, tokens, {}, prev_tokens, out_rows);
++}
++
+ std::size_t storage_row_bytes(weights::Storage storage, int cols) {
+     SEPPIA_CHECK(cols > 0, "ple: invalid row cols");
+     switch (storage) {
+diff --git a/src/models/qwen4/ple.h b/src/models/qwen4/ple.h
+index 22a6be8..f946789 100644
+--- a/src/models/qwen4/ple.h
++++ b/src/models/qwen4/ple.h
+@@ -43,6 +43,10 @@ struct PleParams {
+ 
+ void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
+                  std::span<const int32_t> prev_tokens, std::span<int32_t> out_rows) noexcept;
++void hash_tree_tokens(const PleParams& params, std::span<const int32_t> tokens,
++                      std::span<const int8_t> tree_parents,
++                      std::span<const int32_t> prev_tokens,
++                      std::span<int32_t> out_rows) noexcept;
+ 
+ std::size_t storage_row_bytes(weights::Storage storage, int cols);
+ 
+diff --git a/src/models/qwen4/qwen4.cpp b/src/models/qwen4/qwen4.cpp
+index e3feb90..121aee3 100644
+--- a/src/models/qwen4/qwen4.cpp
++++ b/src/models/qwen4/qwen4.cpp
+@@ -798,9 +798,10 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
+         constexpr std::size_t k_ple_prev_ring_off = 2048;
+         constexpr std::size_t k_ple_prev_ring_bytes =
+             64u * static_cast<std::size_t>(k_max_ple_ngram) * sizeof(int32_t);
++        constexpr std::size_t k_tree_spec_off = k_ple_prev_ring_off + k_ple_prev_ring_bytes;
+         static_assert(512 + 2 * k_wide_slot_bytes <= k_wide_args_off);
+         static_assert(k_wide_args_off + sizeof(WideCommitArgs) <= k_ple_prev_ring_off);
+-        static_assert(k_ple_prev_ring_off + k_ple_prev_ring_bytes <= 4096);
++        static_assert(k_tree_spec_off + sizeof(kernels::TreeSpec) <= 4096);
+         state_->host_draft_tokens_pinned = reinterpret_cast<int32_t*>(p + 320);
+         state_->host_emitted_pinned = reinterpret_cast<int32_t*>(p + 384);
+         state_->host_commit_count_pinned = reinterpret_cast<int32_t*>(p + 448);
+@@ -809,6 +810,7 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
+         state_->host_wide_commit_args_pinned = reinterpret_cast<WideCommitArgs*>(p + k_wide_args_off);
+         state_->host_ple_prev_ring = reinterpret_cast<int32_t*>(p + k_ple_prev_ring_off);
+         state_->ple_prev_ring_slot = 0;
++        state_->host_tree_spec_pinned = reinterpret_cast<kernels::TreeSpec*>(p + k_tree_spec_off);
+         state_->host_bitmask_pinned = reinterpret_cast<uint32_t*>(p + 4096);
+         bind_penalty_host(p + pen_host_off, state_->penalty_buf);
+     }
+diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
+index 7fd3cbd..0a5582d 100644
+--- a/src/models/qwen4/spec.cpp
++++ b/src/models/qwen4/spec.cpp
+@@ -499,7 +499,6 @@ SpecStats Qwen4Runtime::run_spec_decode(
+ 
+     const bool supports_tree_verify =
+         drafter.supports_tree_mode() && !weights_->embed_on_host &&
+-        (!state_->has_ple || weights_->ple_uva_dev_ptr != nullptr) &&
+         (state_->kv_fmt == kv::Format::fp8 || state_->kv_fmt == kv::Format::bf16 ||
+          kv::is_sealed(state_->kv_fmt)) &&
+         !modifier.is_active() && (supports_fast_greedy || supports_fast_topk);
 diff --git a/src/serve/openai.cpp b/src/serve/openai.cpp
 index b03b531..101414b 100644
 --- a/src/serve/openai.cpp
