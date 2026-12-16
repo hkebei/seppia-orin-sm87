@@ -1,0 +1,85 @@
+# Seppia v0.7.0 vs v0.6.4 on NVIDIA DRIVE Orin (`sm_87`, 32 GB Unified Memory) — 8-Group A/B Benchmark & Tuning Report
+
+- **Date**: 2026-12-16
+- **Hardware**: NVIDIA DRIVE Orin (`Tegra234 / sm_87`, 16 SMs, `28.73 GiB` usable unified RAM, `Swap = 0`, Linux `5.15` with native `io_uring`)
+- **Model**: `Qwen4-35B-A3B` (`UD-IQ4_XS` shard-1 `19.11 GiB` + external `IQ4_NL` PLE shard-2 `10.73 GiB` + `mmproj-BF16` loaded as `vision=int8`, `256K` context `kv=seal4`)
+- **External Drafter Tested**: `dari-ai/Qwen4-35B-A3B-DFlash2-Agent` (`753.7 MiB` BF16 safetensors, auto-quantized to `int8`, `heap=358.8 MiB`)
+- **Methodology**: Deterministic `temperature=0.0, seed=42, stream=True, reasoning_effort="none"` (plus separate `reasoning_effort="medium"` verification). Every Cold run executes `sync && echo 3 > /proc/sys/vm/drop_caches` beforehand.
+
+---
+
+## 1. Executive Summary
+
+Recommended configuration (**C1**): `seppia v0.7.0` + `DFlash2-Agent` + `--ple-io direct --ple-cache 512mb --draft-tokens 6 --quant kv=seal4,vision=int8 --thinking-answer-reserve 512 --thinking-loop-guard on`.
+
+Compared against the `v0.6.4` (`MTP + buffered mmap PLE`) baseline:
+- **Cold 4-task weighted decode**: `58.48 → 81.55 tok/s` (**+39.4%**; arithmetic mean `61.34 → 92.01`, **+50.0%**)
+- **Warm 4-task weighted decode**: `75.33 → 91.38 tok/s` (**+21.3%**; arithmetic mean `78.81 → 102.84`, **+30.5%**) — all 4 domains improved with zero Chinese regression:
+  - Agent JSON: `81.69 → 133.52 tok/s` (**+63.4%**)
+  - Python Code: `100.61 → 133.24 tok/s` (**+32.4%**)
+  - Math Reasoning: `77.97 → 87.05 tok/s` (**+11.6%**)
+  - Chinese Long-form Analysis: `54.96 → 57.55 tok/s` (**+4.7%**)
+- **Long Context (`moe_mma=ON` + Ampere 3-stage `cp.async` GQA)**:
+  - **64K (63,188 tok)**: Prefill `1409.3 → 1775.8 tok/s` (`44.84s → 35.58s`, **-20.7% TTFT**); T1/T2 decode `65.2/68.5 → 100.8/117.8 tok/s` (`99.86%` prefix reuse)
+  - **192K (189,317 tok)**: Prefill `1268.8 → 1657.3 tok/s` (`149.21s → 114.23s`, **-23.4% / -35s TTFT**); T1/T2 decode `63.1/82.9 → 100.4/104.4 tok/s` (`99.95%` prefix reuse), 2-needle NIAH **2/2 PASS**
+- **More Memory Headroom**: `192K` minimum `MemAvailable = 1,757.0 MiB` (`1.72 GiB`, `Swap = 0`), **+170.6 MiB** higher than `v0.6.4` (`1,586.4 MiB`), because `DFlash2-Agent` (`int8`) skips loading the built-in MTP weights.
+- **Vision & Live Telemetry**: `vision=int8` 5/5 visual QA PASS (`114.62 tok/s`, `ttft=0.484s`); `/v1/stats` `active_job` real-time fields verified PASS.
+
+---
+
+## 2. Full 8-Group A/B Matrix
+
+| Group | Engine & Key Flags | Cold 4-task Wtd/Mean (tok/s) | Warm 4-task Wtd/Mean (tok/s) | 64K T1 Prefill / Dec | 64K T2 Reuse / Dec | 192K T1 Prefill / Dec | 192K T2 Reuse / Dec | NIAH (64K/192K) | Min MemAvail | Errors |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **A (Baseline)** | `v0.6.4`, MTP, buffered `mmap` | 58.48 / 61.34 | 75.33 / 78.81 | 1409.3 / 65.2 | 99.86% / 68.5 | 1268.8 / 63.1 | 99.95% / 82.9 | 2/2 \| 2/2 | 1586.4 MiB | 0 |
+| **B1** | `v0.7.0`, MTP, `--ple-io mmap` (d=7) | 55.26* / 58.30* | 78.66* / 83.98* | 1789.1* / 58.5* | 0%* / 68.3 | 1640.7* / 58.8* | 0%* / 76.4 | 1/2* \| 1/2* | 1709.4 MiB | **4** (`bump`) |
+| **B2** | `v0.7.0`, MTP, `direct auto` (1059M, d=7) | 65.09* / 69.24* | 72.61* / 77.34* | 1754.9 / 69.8 | 99.86% / 82.7 | 1641.9* / 72.2* | 0%* / 77.3 | 2/2 \| 1/2* | **1482.0 MiB** | **3** (`bump`) |
+| **B3c** | `v0.7.0`, MTP, `direct off` (d=6) | 68.35 / 71.48 | 68.74 / 71.73 | — | — | — | — | — | 2814.5 MiB (std4) | 0 |
+| **B3b** | `v0.7.0`, MTP, `direct 768mb` (d=6) | 70.71 / 74.41 | 78.06 / 81.94 | 1755.5 / 74.4 | 99.86% / 88.9 | 1639.3 / 86.2 | 99.95% / 86.4 | 2/2 \| 2/2 | **1496.1 MiB** | 0 |
+| **B3a (Best MTP)** | `v0.7.0`, MTP, `direct 512mb` (d=6) | **70.70 / 74.41** | **77.94 / 81.85** | **1755.8 / 79.0** | **99.86% / 80.3** | **1640.3 / 73.0** | **99.95% / 83.3** | **2/2 \| 2/2** | **1630.4 MiB** | 0 |
+| **C2** | `v0.7.0`, `DFlash2-Agent`, `512mb` (d=7) | 78.61 / 90.25 | 86.33 / 98.11 | — | — | 1648.5 / 89.2 | 99.95% / 108.9 | — \| 2/2 | 1874.3 MiB | 0 |
+| **C1 (Recommended)** | **`v0.7.0`, `DFlash2-Agent`, `512mb` (d=6)** | **81.55 / 92.01** | **91.38 / 102.84** | **1775.8 / 100.8** | **99.86% / 117.8** | **1657.3 / 100.4** | **99.95% / 104.4** | **2/2 \| 2/2** | **1757.0 MiB** | 0 |
+
+*\* B1/B2 on tag `ea2a4aa6` hit `bump: overflow (need 51806208 bytes, limit 51585024)` under MTP `d=7`; fixed upstream in `b859656d` (PR #232) and also avoided by `--draft-tokens 6`.*
+
+---
+
+## 3. Per-Task Warm Decode Breakdown (`tok/s | spec_tokens_per_round`)
+
+| Group | Chinese Analysis (Q1) | Python Code (Q2) | Agent JSON (Q3) | Math Reasoning (Q4) |
+| :--- | :---: | :---: | :---: | :---: |
+| **A (`v0.6.4` MTP)** | 54.96 \| 2.069 | 100.61 \| 3.842 | 81.69 \| 4.024 | 77.97 \| 3.430 |
+| **B3a (`v0.7.0` MTP 512M d=6)** | 57.34 \| 2.129 | 105.12 \| 3.813 | 90.20 \| 3.961 | 74.73 \| 3.116 |
+| **C1 (`v0.7.0` DFlash2 512M d=6)** | **57.55** \| 1.936 | **133.24** \| 4.294 | **133.52** \| 4.562 | **87.05** \| 2.971 |
+
+- **Thinking mode spot-check (C1, `reasoning_effort="medium"`, Agent JSON)**: `91.61 tok/s`, `spec=3.214`, 0 errors.
+
+---
+
+## 4. Key Tuning Takeaways for 32 GB Unified Memory Orin
+
+1. **`--ple-cache 512mb` is the sweet spot for 256K context**:
+   - `512 MiB` (`7,064,090` slots) matches `768 MiB` and `auto (1059 MiB)` within `<0.2%` decode speed, while keeping `192K` `MemAvailable` safely above `1.63–1.76 GiB` (`1059 MiB` / `768 MiB` dipped below `1.5 GiB` under `192K` stress).
+2. **`--draft-tokens 6` beats `d=7` on 16-SM Orin**:
+   - Even with `DFlash2-Agent` (zero overflow at `d=7`), `d=6` is `4.8%–12.6%` faster overall on Orin's 16 SMs because verifying 1 fewer token reduces MoE expert memory traffic.
+3. **Why `DFlash2-Agent` beats built-in MTP even when `spec` is slightly lower**:
+   - DFlash2 drafts all 6 tokens in 1 parallel forward pass vs MTP's 6 sequential passes, cutting draft latency and naturally batching PLE `io_uring` reads.
+4. **Live `/v1/stats` `active_job` patch preserved**:
+   - Kept `scheduler.{h,cpp}` and `openai.cpp` telemetry hooks so monitoring panels continue receiving real-time `phase`, `decode_tok_s`, and `kv.used_tokens`.
+
+---
+
+## 5. High-PLE `Q4_K_S` Comparison (`Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S`, `13.11 GiB Q5_0 PLE`)
+
+Measured on the same NVIDIA DRIVE Orin P3663 hardware profile (`28.73 GiB`, `Swap = 0`, `256K kv=seal4`, `temperature=0`, Cold pre-run `sync && echo 3 > /proc/sys/vm/drop_caches`) for a monolithic `Q4_K_S` checkpoint carrying a larger `13.11 GiB Q5_0` disk PLE:
+
+| Scenario | `v0.6.4` Baseline<br>(`buffered PLE`, `vision=int8`, `tau=0.65`) | `v0.7.0` Default<br>(`direct + 921M`, `vision=int4`, `tau=0.65`) | `v0.7.0` Production<br>(`direct + 256M`, `vision=int4`, `tau=0.75`, `sched=none`) | Gain vs `v0.6.4` |
+|---|---:|---:|---:|---:|
+| Chinese Cold (`ZH_COLD`) | `50.73 tok/s` | `60.81 tok/s` | **`66.91 tok/s`** | **`+31.9%`** |
+| Chinese Warm (`ZH_WARM`) | `59.66 tok/s` | `67.45 tok/s` | **`74.61 tok/s`** | **`+25.1%`** |
+| Code Warm (`CODE_WARM`) | `76.03 tok/s` | **`93.22 tok/s`** | `87.49 tok/s` | **`+15.1%`** |
+| 4K Prefill (`PREFILL_4K`) | `1,449.9 tok/s` | `2,033.9 tok/s` | `2,037.8 tok/s` *(1024M run)* | **`+40.5%`** |
+| **192K Long Context (`190,422 tok`)** | — | — | **`1,711.9 tok/s` pref / `61.82 tok/s` dec** | **`min_MemAvail = 1,898 MiB`** |
+| Post-short `MemAvailable` | `1,715 MiB` | `2,054 MiB` | **`2,655 MiB`** | Zero page-cache thrash |
+
+**Takeaway for `13.11 GiB` PLE + `MTP`:** Setting `--ple-cache 256M` (`2,917,776` slots) with `MALLOC_MMAP_THRESHOLD_=131072` prevents lazy `RamCache` fault growth from crowding out unified RAM at `192K` context (keeping `min_MemAvail = 1,898 MiB`), while `--min-confidence 0.75` and `--draft-tokens 6` trade `-6.1%` code speed for `+10.6%` faster Chinese decode (`67.45 → 74.61 tok/s`) on Orin's 16 SMs.

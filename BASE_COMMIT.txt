@@ -1,14 +1,12 @@
-Upstream Repo:   https://github.com/sfumato-ai/seppia
-Upstream Version: v0.7.0
-Upstream Commit: 5a16f30ea1283d79c73bee2e6a9912b8678172a8
+Upstream Repo:    https://github.com/sfumato-ai/seppia
+Upstream Version: v0.7.0+4 (includes PR #232 MTP scratch fix)
+Upstream Commit:  5a16f30ea1283d79c73bee2e6a9912b8678172a8
 commit=5a16f30ea1283d79c73bee2e6a9912b8678172a8
 Upstream License: Business Source License 1.1 (BUSL-1.1)
 
-Target Hardware: NVIDIA DRIVE Orin / Jetson Orin (Tegra234, ARM64 aarch64, sm_87, 16 SMs, 32 GB Unified Memory)
-Build Container: nvidia/cuda:12.2.2-devel-ubuntu20.04 (nvcc 12.2.140, g++-12, glibc <= 2.31)
-Binary Verification:
-  - File: seppia (150,334,680 bytes)
-  - SHA256: c2b116db18331b16c808f0d83028b1680387fb144c0565b36f514fe59e7cfda1
-  - CUDA SASS: native sm_87 cubins only, 0 PTX
-  - Dynamic CUDA dep: libcublasLt.so.12 (CUDA 12.2)
-  - GLIBC max symbol: <= GLIBC_2.31 (runs directly on Ubuntu 20.04 glibc 2.31 / driver CUDA 12.1+)
+Target Hardware:  NVIDIA DRIVE Orin / Jetson Orin (Tegra234, ARM64 aarch64, sm_87, 16 SMs, 32 GB Unified Memory)
+Build Container:  nvidia/cuda:12.2.2-devel-ubuntu20.04 (nvcc 12.2.140, g++-12, glibc <= 2.31)
+Patch Notes:
+  - Unified memory non-VMM fallback, MemAvailable budget, zero MoE pin budget, auto host KV parking guard
+  - CUDA 12.2 / Ubuntu 20.04 compat: std::to_array -> std::array, IORING_OP_READ=22 (Linux 5.4 header), <format> -> spdlog/fmt
+  - Live /v1/stats active_job telemetry (phase, prompt_tokens, generated_tokens, decode_tok_s, real-time kv.used_tokens)

@@ -636,6 +636,108 @@ index b0747f5..ef2a717 100644
      return free_bytes;
  }
  
+diff --git a/src/engine/scheduler.cpp b/src/engine/scheduler.cpp
+index 6ad03ea..c68e4f2 100644
+--- a/src/engine/scheduler.cpp
++++ b/src/engine/scheduler.cpp
+@@ -147,11 +147,32 @@ void Scheduler::withdraw(const std::shared_ptr<Job>& job) {
+ 
+ SchedulerStats Scheduler::stats() const {
+     std::lock_guard lock(mu_);
+-    return SchedulerStats{
++    SchedulerStats out{
+         static_cast<int>(waiting_.size()),
+         active_ != nullptr,
+         max_queue_,
+     };
++    if (active_) {
++        out.active_prompt_tokens = static_cast<int>(active_->prompt_ids.size());
++        out.active_reused_tokens = active_->reused_tokens_.load(std::memory_order_acquire);
++        out.active_generated_tokens = active_->emitted_tokens_.load(std::memory_order_relaxed);
++        out.active_phase = active_->phase_.load(std::memory_order_acquire);
++        const int64_t start_ns = active_->prefill_start_ns_.load(std::memory_order_acquire);
++        const int64_t done_ns = active_->prefill_done_ns_.load(std::memory_order_acquire);
++        const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
++            Clock::now().time_since_epoch()).count();
++        if (start_ns > 0) {
++            if (done_ns > start_ns) {
++                out.active_prefill_s = static_cast<double>(done_ns - start_ns) * 1e-9;
++                if (now_ns > done_ns) {
++                    out.active_decode_s = static_cast<double>(now_ns - done_ns) * 1e-9;
++                }
++            } else if (now_ns > start_ns) {
++                out.active_prefill_s = static_cast<double>(now_ns - start_ns) * 1e-9;
++            }
++        }
++    }
++    return out;
+ }
+ 
+ void Scheduler::close() {
+@@ -194,6 +215,7 @@ void Scheduler::worker_loop() {
+ void Scheduler::run_job(Job& job) {
+     if (job.is_cancelled()) return;
+     job.mark_started();
++    job.mark_prefill_begin();
+ 
+     {
+         char started[128];
+@@ -269,6 +291,7 @@ void Scheduler::run_job(Job& job) {
+         if (!batch.empty() && job.sampling.constraint != nullptr) {
+             job.sampling.constraint->commit();
+         }
++        job.record_emitted_tokens(emitted);
+         job.push(batch, lp_batch);
+         return keep_going;
+     };
+diff --git a/src/engine/scheduler.h b/src/engine/scheduler.h
+index 9d37d20..c0fbec4 100644
+--- a/src/engine/scheduler.h
++++ b/src/engine/scheduler.h
+@@ -62,6 +62,19 @@ class Job {
+     void mark_started();
+     void record_reused_tokens(int reused) noexcept {
+         reused_tokens_.store(reused > 0 ? reused : 0, std::memory_order_release);
++        const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
++            Clock::now().time_since_epoch()).count();
++        prefill_done_ns_.store(now_ns, std::memory_order_release);
++        phase_.store(2, std::memory_order_release);
++    }
++    void mark_prefill_begin() noexcept {
++        const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
++            Clock::now().time_since_epoch()).count();
++        prefill_start_ns_.store(now_ns, std::memory_order_release);
++        phase_.store(1, std::memory_order_release);
++    }
++    void record_emitted_tokens(int n) noexcept {
++        emitted_tokens_.store(n, std::memory_order_relaxed);
+     }
+     void record_stats(const GenerateStats& stats);
+     void push(std::span<const int32_t> tokens, std::span<TokenLogprob> logprobs = {});
+@@ -70,6 +83,10 @@ class Job {
+ 
+     std::atomic<bool> cancel_{false};
+     std::atomic<int> reused_tokens_{0};
++    std::atomic<int> emitted_tokens_{0};
++    std::atomic<int> phase_{0};
++    std::atomic<int64_t> prefill_start_ns_{0};
++    std::atomic<int64_t> prefill_done_ns_{0};
+     mutable std::mutex mu_;
+     mutable std::condition_variable cv_;
+     std::deque<int32_t> tokens_;
+@@ -85,6 +102,12 @@ struct SchedulerStats {
+     int waiting = 0;
+     bool running = false;
+     int max_queue = 0;
++    int active_prompt_tokens = 0;
++    int active_reused_tokens = 0;
++    int active_generated_tokens = 0;
++    int active_phase = 0;
++    double active_prefill_s = 0.0;
++    double active_decode_s = 0.0;
+ };
+ 
+ class Scheduler {
 diff --git a/src/models/common/model.h b/src/models/common/model.h
 index eff0ed4..5396841 100644
 --- a/src/models/common/model.h
@@ -696,6 +798,39 @@ index ddb3f18..b062865 100644
              bool uva_ok = false;
              if (want_uva && can_uva) {
                  const std::size_t ple_bytes = w->ple_table.total_bytes();
+diff --git a/src/serve/openai.cpp b/src/serve/openai.cpp
+index b03b531..101414b 100644
+--- a/src/serve/openai.cpp
++++ b/src/serve/openai.cpp
+@@ -877,7 +877,7 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q) {
+         {"kv",
+          {{"format", std::string(kv::name_of(s.kv_format))},
+           {"bytes", s.kv_bytes},
+-          {"used_tokens", s.used_ctx_tokens},
++          {"used_tokens", q.running ? (q.active_prompt_tokens + q.active_generated_tokens) : s.used_ctx_tokens},
+           {"max_tokens", s.max_ctx_tokens}}},
+         {"prefill_chunk_tokens", s.prefill_chunk_tokens},
+         {"drafter",
+@@ -892,6 +892,19 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q) {
+          {{"running", q.running},
+           {"waiting", q.waiting},
+           {"max_queue", q.max_queue}}},
++        {"active_job",
++         q.running
++             ? Json{{"phase", q.active_phase == 2 ? "decode" : "prefill"},
++                    {"prompt_tokens", q.active_prompt_tokens},
++                    {"reused_tokens", q.active_reused_tokens},
++                    {"generated_tokens", q.active_generated_tokens},
++                    {"prefill_s", q.active_prefill_s},
++                    {"decode_s", q.active_decode_s},
++                    {"decode_tok_s",
++                     (q.active_decode_s > 0.05 && q.active_generated_tokens > 1)
++                         ? static_cast<double>(q.active_generated_tokens - 1) / q.active_decode_s
++                         : 0.0}}
++             : Json()},
+         {"last_request",
+          {{"prompt_tokens", lr.prompt_tokens},
+           {"reused_tokens", lr.reused_tokens},
 diff --git a/src/tier/make.cpp b/src/tier/make.cpp
 index 83d0814..2c21951 100644
 --- a/src/tier/make.cpp
