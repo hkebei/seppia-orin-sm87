@@ -47,14 +47,15 @@
 
 ## 快速运行 / Quick Start
 
-1. 从 [Actions / Releases](https://github.com/laoguodong/seppia-orin-sm87/releases) 获取编译产物，或按下方命令从源码构建 `seppia`（产物静态链接 `libstdc++` 与 `cudart`，仅依赖 CUDA 12.2 `libcublasLt.so.12`）。
-2. 先运行 `seppia doctor` 检查驱动与统一内存识别，随后启动服务：
+1. 从 [Releases](https://github.com/hkebei/seppia-orin-sm87/releases) 下载编译产物（或通过 GitHub Actions Artifact 获取），核对 `SHA256SUMS`。
+2. 准备 CUDA 12.2 运行库 `libcublasLt.so.12`（确保位于 `LD_LIBRARY_PATH` 中）与模型 GGUF 文件。
+3. 建议先跑 `seppia doctor` 检查驱动与统一内存识别，随后启动服务：
 
 ```bash
 MALLOC_ARENA_MAX=2 \
 LD_LIBRARY_PATH=/path/to/cuda122/lib64 \
-./seppia serve /path/to/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S.gguf \
-  --vision /path/to/mmproj-Swift-Qwen4-35B-A3B-LiberShift-F16.gguf \
+./seppia serve /path/to/Qwen4-35B-A3B-model.gguf \
+  --vision /path/to/mmproj.gguf \
   --drafter mtp --draft-tokens 6 --min-confidence 0.75 \
   --ple-io direct --ple-cache 1024M \
   --quant kv=seal4,vision=int4 \
@@ -62,6 +63,8 @@ LD_LIBRARY_PATH=/path/to/cuda122/lib64 \
   --kv-disk off --kv-host-budget off --no-kv-grow --no-qcache \
   --host 0.0.0.0 --port 8080 --model-id qwen4-35b-a3b
 ```
+
+（若使用拆分 PLE 的 `UD-IQ4_XS` 模型，额外传入 `--ple-path /path/to/00002-of-00002.gguf` 即可。）
 
 systemd 生产服务模板见 [`deploy/seppia-serve.service`](deploy/seppia-serve.service)。
 
