@@ -14,3 +14,4 @@ Patch Notes:
   - Decouple hybrid drafter --draft-tokens (< 15) from suffix wide_max_tokens (preserve 15..127 wide bursts)
   - Tighten tree-parent validation (p < node) via shared host/device ple_hash.h + GPU parity test; unify k_wide_min_draft_tokens = 15
   - Preserve HybridDFlash2 tree_wide_win_ via AIMD halving (std::max(8, win / 2)) instead of hard-reset to 8
+  - Segment Qwen4 248K DFlash2 shortlist (66560/92192/119200/248320) via row-mapped compact_q4 (118688 Q4 rows, EN+CJK+tail)

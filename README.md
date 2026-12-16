@@ -61,6 +61,9 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 4. **Orin `direct` PLE 树验证解锁 + `SuffixHybridMixin` 突发长度解耦与窗口保持（`v0.7.0-orin2`）**：
    - 在 `ple.{h,cpp}` / `ple_hash.h` / `forward.cpp` / `qwen4.cpp` / `spec.cpp` 中复用 `io_pinned` 缓冲区回读 `TreeSpec` 完成树祖先 n-gram 查表，解锁 `--ple-io direct` 下的 `DFlash2` **8 节点动态树验证（`selector_tree`）**，统一主/设备端 `p < node` 校验并通过 Orin `sm_87` GPU 逐位对拍单测；纯树单图（固定 `m=8`）在 `64K+192K` 连续压测下将最低 `MemAvailable` 抬升至 **`2,535.5 MiB`**（`+780 MiB`）；
    - 在 `src/models/common/spec_helpers.h` 与 `dflash2.cpp` 中统一 `k_wide_min_draft_tokens = 15` 解耦 `--draft-tokens (< 15)` 与 `wide_max_tokens_`（保留 `15..127` 后缀长突发，避免传入 `--draft-tokens 6` 时误杀 `350–400+ tok/s` 代码改写/原文复用），并将树模式 `tree_wide_win_` 由硬重置回 `8` 改为 AIMD 减半保持（`VERBATIM_CODE` 提至 **`383–385 tok/s`**）。
+5. **Qwen4 248K 分段词表 + Row-Mapped `compact_q4` 短列表（`dflash2.{h,cpp}` / `dflash2_kernels.cu`）**：
+   - 实测 Qwen4 BPE 词表 `[0, 65536)` 为 EN/代码/中文标点、`[95712, 121344)` 与 `[121344, 148352)` 为高频/全量汉字（含“的”=`95726`）、`[247808, 248320)` 为 ChatML/Think 控制符，而中间 `[65536, 95712)` 仅有 `1` 个汉字。原连续前缀 `tier1 = 98,304` 导致中文立刻溢出至 `tier2 = 151,552` 并因超出 `compact_q4_vocab_ (97,792)` 而全量退化回 `Q6_K`。
+   - 为 `repack_q6k_to_q4_tiles` 与 `repack_s8tc_q6k_to_q4_tiles_kernel` 增加 16 行对齐 `row_map` 映射，按嵌套分段重排为 `66,560 / 92,192 / 119,200 / 248,320`，将 **`118,688` 行**（EN + 完整 CJK + 特殊尾段）全量装入 `compact_q4_buf_`（`q4_lm_head_topk`），并保留动态 512 槽位 `hot_ring_`（可通过 `SEPPIA_DFLASH2_SEGMENTS=0` 回退对比）。在 `LiberShift Q4_K_S` 上单图 `TREE_AUTO` 非思考中文从 `75.55` 升至 **`90.43–90.62 tok/s`**（**`+19.7%`**），思考中文从 `65.63` 升至 **`75.64–75.72 tok/s`**（**`+15.3%`**），`210K NIAH` 最低 `MemAvailable` 仍达 **`2,071.5 MiB`**。
 
 ---
 
@@ -103,16 +106,18 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 | 非思考结构化 (`JSON_NT`, 384) | `84.65 t/s` | **`84.96 t/s`** | `67.38 t/s` | **`+0.4%`** |
 | 非思考数学 (`MATH_NT`, 384) | `109.41 t/s` | **`120.82 t/s`** | `111.73 t/s` | **`+10.4%`** |
 
-#### C. 无损树验证与 `wide=127` 解耦实测（`LiberShift Q4_K_S` + `kv=seal4,vision=int4`）
+#### C. 无损树验证、分段 Q4 短列表与 `wide=127` 实测（`LiberShift Q4_K_S` + `kv=seal4,vision=int4` + `256M PLE`）
 
-| 测试场景 | `D6_DECOUPLED`<br>(`--draft-tokens 6`, `wide=127`) | **`TREE_AUTO` (推荐默认)**<br>(不传 `--draft-tokens`, 8 节点树验证 + `wide=127`) | 说明 |
-|---|---:|---:|---|
-| 中文输出 (`ZH_NT`, 256) | **`82.82 t/s`** | `75.62 t/s` (`PLAIN` 219/219 完全一致) | 纯中文优先可加 `--draft-tokens 6` |
-| 代码生成 (`CODE_NT`, 256) | `104.89 t/s` | **`106.37 t/s`** (`tpr 3.81`; `t=0.6`: `93.66`) | 树模式轮数 `83 -> 67` |
-| 数学推理 (`MATH_NT`, 256) | `137.47 t/s` | **`160.65 t/s`** (`tpr 5.76`) | **`+16.9%`** 创新高 |
-| 代码改写 (`COPY_EDIT`, 300) | `187.97 t/s` (`tpr 13.59`) | **`241.50 t/s`** (`tpr 15.74`) | **突破 `240 tok/s`** |
-| 原文复用 (`VERBATIM_CODE`, 291) | **`402.58 t/s`** (`tpr 41.57`) | **`396.08 t/s`** (`tpr 36.38`) | **突破 `400 tok/s`** |
-| `64K` 长上下文 + `MemAvailable` | — | Prefill **`1,902.6`** / Dec **`78.39 t/s`** (`MemAvail 2,750.4 MiB`) | 较非树 `64K`（`70.90 t/s`, `1,848.4 MiB`）**提速 `+10.6%` 且多省 `+902 MiB` 内存** |
+| 测试场景 | `LEGACY_D6` (`-d 6`) | `SEG_D6` (`qwen4_seg -d 6`) | `LEGACY_TREE` (`TREE_AUTO`) | **`SEG_TREE` (`91ff267` 推荐默认)** |
+|---|---:|---:|---:|---:|
+| 非思考中文 (`ZH_NT`, 256) | `82.72 t/s` | **`91.28–91.70 t/s`** | `75.55 t/s` | **`90.43–90.62 t/s`** (**`+19.7%`** vs 树基线) |
+| 思考中文 (`ZH_THINK`, 512) | `67.51 t/s` | `71.28–71.48 t/s` | `65.63 t/s` | **`75.64–75.72 t/s`** (**全场第一 `+15.3%`**) |
+| 代码生成 (`CODE_NT`, 256) | `104.87 t/s` | `104.87 t/s` | `106.30 t/s` | **`106.45 t/s`** (`tpr 3.81`) |
+| 数学推理 (`MATH_NT`, 256) | `137.59 t/s` | `137.30 t/s` | `161.03 t/s` | **`160.72 t/s`** (`tpr 5.76`, `+16.8%` vs D6) |
+| 代码改写 (`COPY_EDIT`, 300) | `188.10 t/s` | `188.08 t/s` | — | **`232.10 t/s`** (`tpr 15.74`, `+23.4%` vs D6) |
+| 原文复用 (`VERBATIM_CODE`, 291) | `402.70 t/s` | `402.16 t/s` | — | **`395.49 t/s`** (`tpr 36.38`) |
+| `64K` / `210K` 长上下文 | — | — | `64K`: `1,902.6 / 78.39 t/s` | **`64K`: `1,904.5 / 89.07 t/s`** (`2,585.8 MiB`)<br>**`210K`: `1,730.2 / 60.54 t/s`** (`MemAvail 2,071.5 MiB`, NIAH PASS) |
+| 短测结束 `MemAvailable` | `2,609.5` (`2,548 MiB`) | `2,665.5` (`2,603 MiB`) | `2,977.3` (`2,908 MiB`) | **`3,005.9` (`2,935 MiB`)** (**多省 `+330~+400 MiB`**) |
 
 ### 3. 历史参考：`v0.6.4` 满上下文 32K–252K 连续压测（`UD-IQ4_XS` + `buffered PLE` + `vision=int8`）
 
@@ -170,6 +175,24 @@ LD_LIBRARY_PATH=/path/to/cuda122/lib64 \
 ```
 
 systemd 生产服务模板见 [`deploy/seppia-serve.service`](deploy/seppia-serve.service)。
+
+---
+
+## 模型兼容性与换模型指南 / Model Compatibility & Switching Guide
+
+> **先给结论：这套优化不是某一个微调文件（例如 `LiberShift`）专属，但强绑定于 `seppia` 当前支持的模型架构族。** 在支持范围内换模型**无需修改代码或重新编译二进制**，只调整启动参数与配套权重文件即可。
+
+### 1. 引擎支持的模型边界
+
+- 当前版 `seppia`（基于 `5a16f30e`）仅内置注册了 **`qwen4`**（匹配 `general.architecture` 含 `qwen4`，默认预设为 `Qwen4-35B-A3B`，同时通过 GGUF/config 元数据自动识别同族不同层数或有无 PLE 的变体）和 **`inkling2`** 两个模型架构族。
+- **跨架构限制**：若要换成 **Llama、Gemma、Qwen3、DeepSeek** 等其他模型家族，当前二进制无法直接加载（需要引擎侧新增对应架构前端或更换推理引擎，不能仅靠修改启动参数解决）。
+
+### 2. 在 `Qwen4` 家族内换模型需要改什么？
+
+| 换模型场景 | 主模型与视觉权重 | 草稿器 (`--drafter`) | `qwen4_seg` 短列表 | 内存与 API 参数调整 |
+|---|---|---|---|---|
+| **场景 A：同为 `Qwen4-35B-A3B` 架构**<br>（换量化精度 `UD-IQ4_XS`/`Q4_K_S`/EXL3，或同基座微调版） | 更新 `serve` 主模型路径；同步替换配套导出的 `--vision <mmproj-*.gguf>`（不用视觉可去掉 `--vision`） | 同基座未大改分布通常可共用 `Qwen4-35B-A3B-DFlash2-Agent`；若 `accept` 明显下降，改为对应微调草稿器，或切回内置 `--drafter mtp` / `--drafter auto` | **无需改动、自动适配**：非 EXL3 且 `valid_vocab_ >= 248080`（16 对齐）自动开启，其余格式/词表自动回退原路径（可用 `SEPPIA_DFLASH2_SEGMENTS=0` 手动关闭） | 按权重大小微调 `--ple-cache`（`10.73 GiB` PLE 可用 `512mb`，`13.11 GiB` PLE 建议 `256M`）；权重明显增大时需下调 `--ctx` 保住 `28.73 GiB` 统一内存余量；保持 `--model-id` 不变即可让上层应用无感切换 |
+| **场景 B：`Qwen4` 家族其他尺寸 / 变体**<br>（不同层数、隐藏维或无 PLE 版本） | 更换新模型主权重与对应 `--vision`（`probe` 会读取 GGUF 元数据，无 `ple.layers` 时自动跳过 PLE） | **切勿混用 `35B-A3B` 的 `DFlash2`**（校验 `hidden_size` 且绑定 `[19, 23, 27, 31, 35]` 隐状态层）；改用新模型内置 `--drafter mtp` 或对应尺寸的 `DFlash2` | 仍保留 248K 同款词表则自动复用，词表缩小（`< 248080`）则自动回退 | 非思考模型可移除 `--thinking-answer-reserve 512 --thinking-loop-guard on`；若部署了启动前内存预检（如 `nvmap-preflight`），小模型可酌情调低空闲内存门槛 |
 
 ---
 
