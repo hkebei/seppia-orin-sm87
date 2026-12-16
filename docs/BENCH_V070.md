@@ -120,3 +120,27 @@ Tested on DRIVE Orin P3663 (`28.73 GiB`, `256K kv=seal4, vision=int4`, `--ple-io
 | Non-Thinking `MATH_NT` (384) | `109.41 tok/s` (`acc=2.87`) | **`120.82 tok/s`** (`acc=2.72`) | — (`c=0`: `111.73`) | **`+10.4%`** |
 
 **Takeaway:** On high-PLE fine-tuned checkpoints (`13.11 GiB Q5_0`), `--ple-cache 256M` outperforms `512M` at `192K` (`77.24 vs 73.07 tok/s`, `min_MemAvail 1,725 vs 1,689 MiB`), and `DFlash2-Agent` delivers `+10% ~ +26%` speedups on non-thinking dialogue, math, and `192K` long context with lower idle VRAM.
+
+---
+
+## 8. `v0.7.0-orin2`: `UD-IQ4_XS` (`10.73 GiB PLE`) Direct-PLE Tree Verify + `wide=127` + AIMD Window Preservation
+
+Tested on DRIVE Orin P3663 (`28.73 GiB`, `256K kv=seal4, vision=int4`, `--ple-io direct --ple-cache 512mb`, `DFlash2-Agent`, `MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072`, `temperature=0, seed=42`):
+
+| Mode & Task | `D6_DECOUPLED` (`-d 6`, `512M`) | `TREE_AUTO` (`512M`, PR #2) | `TREE_AUTO` (`512M`, +P0-2/P1-1) | `TREE_AUTO` (`256M`, PR #2) |
+|---|---:|---:|---:|---:|
+| `std4:warm` Weighted / Mean (`tok/s`) | **`88.01 / 97.19`** (`spec 3.38`) | `82.80 / 95.16` (`spec 3.81`) | `82.74 / 95.08` (`spec 3.81`) | `82.21 / 94.51` (`spec 3.81`) |
+| Warm Q1 Chinese / Q2 Python / Q3 JSON / Q4 Math | **`57.52`** / `125.98` / **`122.11`** / `83.13` | `48.89` / **`127.96`** / `118.08` / `85.72` | `48.85` / `127.69` / `118.02` / **`85.76`** | `48.54 / 126.90 / 117.63 / 84.97` |
+| Non-Thinking Chinese (`ZH_NT`, 256) | **`60.85 tok/s`** (`spec 2.20`) | `51.44 tok/s` (`spec 2.48`) | `51.29 tok/s` (`spec 2.48`) | — |
+| Code Edit (`COPY_EDIT`, 1,176 tok) | **`350.59–351.20 tok/s`** (`spec 55.95`) | **`353.77 tok/s`** (`spec 51.09`) | `344.47 tok/s` (`spec 53.41`, `22` rounds) | — |
+| Verbatim Code (`VERBATIM_CODE`, 693 tok) | `362.21–362.78 tok/s` (`spec 57.67`) | `375.63 tok/s` (`spec 53.23`, `13` rounds) | **`383.41–384.69 tok/s`** (`spec 57.67`, `12` rounds) | — |
+| `64K` Prefill / T1 / T2 (`tok/s`, NIAH) | — | **`1,803.3 / 90.16 / 119.91`** (`2/2`) | — | — |
+| `192K` Prefill / T1 / T2 (`tok/s`, NIAH) | — | **`1,657.1 / 82.31 / 127.49`** (`2/2`) | — | `1,645.6 / 70.19 / 117.65` (`2/2`) |
+| Lowest `MemAvailable` (`Swap = 0`) | `2,881.3 MiB` *(short suites)* | **`2,535.5 MiB`** *(incl. 64K+192K+vis)* | `3,104.5 MiB` *(short suites)* | **`2,723.0 MiB`** *(incl. std4+192K)* |
+| Vision (`vision=int4`, `vision_test.png`) | — | **5/5 PASS** (`109.07 tok/s`) | — | — |
+
+**Key findings & engineering fixes in `v0.7.0-orin2`:**
+1. **Why pure tree mode saves `~780 MiB` at `64K+192K`**: Pure tree verify captures only a single `m=8` CUDA Graph (`min_MemAvail = 2,535.5 MiB`, `maxVRAM = 26,871.6 MiB`), whereas dynamically toggling tree vs linear (`m=1..8`) captures both graph families and spikes `192K maxVRAM` to `27,833.2 MiB` (`min_MemAvail = 1,727.8 MiB`) while hurting latency. Therefore online tree/linear switching was tested and intentionally **excluded**.
+2. **P0-2 boundary & parity fixes**: Unified `k_wide_min_draft_tokens = 15` across `SuffixHybridMixin` and `WideVerifyPolicy` (fixing `--draft-tokens 8..14` silently disabling wide suffix bursts); extracted shared `__host__ __device__` `ple_hash.h` enforcing `p >= 0 && p < node` on both CPU and GPU (`tests/orin/ple_hash_test.cu` verified `0 failures` on Orin `sm_87`).
+3. **P1-1 AIMD window preservation**: Replacing the hard `tree_wide_win_ = 8` reset in `HybridDFlash2` with `std::max(8, tree_wide_win_ / 2)` recovered `VERBATIM_CODE` tree `tpr` from `53.23` (`375.63 tok/s`) to **`57.67` (`383.41–384.69 tok/s`)**.
+4. **Deployment trade-off on `UD-IQ4_XS`**: Keep `--draft-tokens 6 --ple-cache 512mb` for balanced daily Chinese + coding/editing (`57.5–60.8 tok/s` Chinese + `351–363 tok/s` wide bursts); omit `--draft-tokens` (`TREE_AUTO`, `512mb`) when prioritizing `192K` multi-turn speed (`127.49 tok/s`), verbatim reuse (`384 tok/s`), and maximum `192K` memory headroom (`2,535 MiB`).

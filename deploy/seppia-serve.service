@@ -1,5 +1,5 @@
 [Unit]
-Description=Seppia v0.7.0 (5a16f30e + sm_87 tree/wide) High-Performance Inference Server (Qwen4-35B-A3B 256K kv=seal4 + vision=int4 + DFlash2-Agent + PLE Direct 256M)
+Description=Seppia v0.7.0-orin2 (5a16f30e + sm_87 tree/wide127) High-Performance Inference Server (Qwen4-35B-A3B 256K kv=seal4 + vision=int4 + DFlash2-Agent + PLE Direct)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60
@@ -34,8 +34,9 @@ ExecStart=/var/lib/llm/seppia/bin/seppia serve \
   --model-id qwen4-35b-a3b \
   --cors-origin * \
   --log-level INFO
-# Note: omitting --draft-tokens unlocks DFlash2 8-node tree verify + wide=127 bursts (and saves ~340 MiB VRAM).
-# Add --draft-tokens 6 if prioritizing short non-thinking Chinese (~83-87 t/s); wide=127 bursts still stay active.
+# Note: omitting --draft-tokens unlocks DFlash2 8-node tree verify + wide=127 bursts (single m=8 CUDA graph saves ~780 MiB at 64K+192K).
+# Add --draft-tokens 6 if prioritizing Chinese interactive latency (wide=127 bursts still stay active at 350+ tok/s).
+# PLE cache guide: use --ple-cache 512mb for 10.73 GiB IQ4_NL PLE (UD-IQ4_XS), or --ple-cache 256M for 13.11 GiB Q5_0 PLE (LiberShift Q4_K_S).
 # Alternative without external drafter (built-in MTP, e.g. for 13.11 GiB Q5_0 PLE Q4_K_S):
 # replace --drafter dflash2 --drafter-path ... with: --drafter mtp --draft-tokens 6 --min-confidence 0.75
 # and tune --ple-cache 256M when targeting 192K+ context headroom (or set vision=int8 if strict BF16/INT8 OCR parity is preferred)
