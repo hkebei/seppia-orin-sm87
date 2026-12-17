@@ -1,16 +1,19 @@
 Upstream Repo:    https://github.com/sfumato-ai/seppia
-Upstream Version: v0.7.0+4 (includes PR #232 MTP scratch fix)
-Upstream Commit:  5a16f30ea1283d79c73bee2e6a9912b8678172a8
-commit=5a16f30ea1283d79c73bee2e6a9912b8678172a8
+Upstream Version: v0.7.0+ (post-PR #286 / segmented shortlist era)
+Upstream Commit:  39c9e69cd93b4adba4dadad390617c4b6047fa4b
+commit=39c9e69cd93b4adba4dadad390617c4b6047fa4b
 Upstream License: Business Source License 1.1 (BUSL-1.1)
 
 Target Hardware:  NVIDIA DRIVE Orin / Jetson Orin (Tegra234, ARM64 aarch64, sm_87, 16 SMs, 32 GB Unified Memory)
 Build Container:  nvidia/cuda:12.2.2-devel-ubuntu20.04 (nvcc 12.2.140, g++-12, glibc <= 2.31)
-Patch Notes:
+Patch Notes (v0.7.0-orin3 / local commit b03e471):
   - Unified memory non-VMM fallback, MemAvailable budget, zero MoE pin budget, auto host KV parking guard
   - CUDA 12.2 / Ubuntu 20.04 compat: std::to_array -> std::array, IORING_OP_READ=22 (Linux 5.4 header), <format> -> spdlog/fmt
   - Live /v1/stats active_job telemetry (phase, prompt_tokens, generated_tokens, decode_tok_s, real-time kv.used_tokens)
-  - Unlock DFlash2 8-node tree verify under --ple-io direct/mmap via TreeSpec host PLE lookup
-  - Decouple hybrid drafter --draft-tokens (< 15) from suffix wide_max_tokens (preserve 15..127 wide bursts)
-  - Tighten tree-parent validation (p < node) via shared host/device ple_hash.h + GPU parity test; unify k_wide_min_draft_tokens = 15
-  - Preserve HybridDFlash2 tree_wide_win_ via AIMD halving (std::max(8, win / 2)) instead of hard-reset to 8
+  - Unlock DFlash2 8-node tree verify under --ple-io direct/mmap via TreeSpec host PLE lookup & shared ple_hash.h
+  - Split-graph Direct-PLE async overlap (SEPPIA_ORIN_PLE_OVERLAP=1): overlap Layer 0 execution with Layer 1..39 Direct-PLE SSD gather
+  - Configurable Direct-PLE io_uring batching (SEPPIA_DIRECT_IO_BATCH=128)
+  - Qwen4 248K segmented shortlist with full CJK Tier-1 coverage (SEPPIA_DFLASH2_SEGMENTS=3: 32768/119200/248320, compact_q4=118688)
+  - Auto-solo 2048-token prefill chunk on integrated unified-memory Orin
+  - Optional LM Head s8tc Q6_K switch (SEPPIA_ORIN_HEAD_S8TC=0 default balanced; =2 skips pruned_unembed, saves ~311 MiB VRAM and boosts Chinese decode)
+  - Full CPU unit test suite (58/58 CTest PASS) & binary gate (98 sm_87 cubins, 0 PTX, max GLIBC_2.30, 0 GLIBCXX)

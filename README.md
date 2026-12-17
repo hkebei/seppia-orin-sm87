@@ -1,6 +1,13 @@
 # seppia-orin-sm87: Seppia v0.7.0 Port for NVIDIA Orin (`aarch64 / sm_87 / CUDA 12.2 / Unified Memory`)
 
-将上游 [`sfumato-ai/seppia`](https://github.com/sfumato-ai/seppia)（`v0.7.0` @ [`5a16f30`](https://github.com/sfumato-ai/seppia/commit/5a16f30ea1283d79c73bee2e6a9912b8678172a8)，含 PR #232 MTP scratch 溢出修复）移植并实机调优至 **NVIDIA Orin (`Tegra234 / sm_87`，16 SMs，32 GB 统一内存 `28.73 GiB`，Ubuntu 20.04 `glibc 2.31`，驱动 CUDA 12.1 + 运行时 CUDA 12.2)**。
+将上游 [`sfumato-ai/seppia`](https://github.com/sfumato-ai/seppia)（`v0.7.0-orin3` 基于 [`39c9e69`](https://github.com/sfumato-ai/seppia/commit/39c9e69cd93b4adba4dadad390617c4b6047fa4b)，前代 `v0.7.0-orin1/2` 基于 `5a16f30`）移植并实机调优至 **NVIDIA Orin (`Tegra234 / sm_87`，16 SMs，32 GB 统一内存 `28.73 GiB`，Ubuntu 20.04 `glibc 2.31`，驱动 CUDA 12.1 + 运行时 CUDA 12.2)**。
+
+### 最新版本亮点：`v0.7.0-orin3`（双图 Direct-PLE 异步重叠 + 全中文 T1 分段短表 + `Swift-DFlash2-Agent` 实测夺冠）
+- **引擎升级（[`39c9e69`](https://github.com/sfumato-ai/seppia/commit/39c9e69cd93b4adba4dadad390617c4b6047fa4b) + Orin `b03e471`，58/58 CPU CTest PASS，`98 sm_87 cubins / 0 PTX / max GLIBC_2.30`）**：
+  - **双图 Direct-PLE 异步重叠**（`SEPPIA_ORIN_PLE_OVERLAP=1` + `SEPPIA_DIRECT_IO_BATCH=128`）：拆图重叠 Layer 0 计算与 Layer 1–39 Direct-PLE SSD 读取，冷/热态单轮耗时逼近 Orin `204.8 GB/s` 带宽理论底线的 **~86%**（`31.4–32.0 ms/rnd`）；
+  - **Qwen4 248K 全中文 T1 分段短表**（`SEPPIA_DFLASH2_SEGMENTS=3`：`32768/119200/248320`, `compact_q4=118688`）+ 集成统一内存 `auto-solo 2048` 预填充 + 可选 `SEPPIA_ORIN_HEAD_S8TC=2`（跳过 `pruned_unembed` 省 `~311 MiB` 显存并再提中文 `+4.5%～+6.3%`）；
+  - 相对 `v0.7.0-orin2`（同草稿）：`code_nt_256` **`+8.0%`**、`64K NIAH` 解码 **`+13.3%`**（`92.44 tok/s`）、`64K/192K` 续聊 TTFT **`-16.9% / -15.8%`**（`0.184s / 0.179s`）、`192K` 续聊解码 **`+4.5%`**，最低可用内存抬升至 **`3,903 MiB`**（`HEAD_S8TC=2` 可达 **`4,178 MiB`**，`Swap=0`）。
+- **4 路 DFlash2 草稿同基线 A/B 实测（`Swift-LiberShift` 底座）**：[`quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent`](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent) 在 6 项真实业务专项 **6/6 全胜**现网 `DFlash2-Agent`：**64K 长续写 512 tok `73.00 vs 64.50 tok/s`（`+13.2%`）**、**真实工具调用 `174.50 tok/s`（`+4.6%`）**、**中文思考 `75.91 tok/s`（`+5.1%`）**、**中文长报告 `+2.9%`**、**完整 Python 模块 `+1.8%`**（详细数据见 [`docs/BENCH_V070_ORIN3.md`](docs/BENCH_V070_ORIN3.md)）。
 
 在 28.73 GiB 统一内存 Orin 上，通过 **`O_DIRECT` + `PleHostTable::RamCache`**、**`s8tc_16x256` INT8 Tensor Core MoE (`moe_mma=ON`)** 与 **`w8a8_gemm` 预填充**，结合 **内置 `MTP`** 与 **外置 `DFlash2-Agent`** 两条投机采样路线，兼顾高响应解码与 `192K+` 满长上下文稳定性：
 
@@ -29,13 +36,19 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 
 ### `DFlash2` 草稿器下载地址
 
-- **强烈推荐 — Agent / 代码 / 数学 / 中文综合优化微调版（`~754 MiB` BF16 Safetensors）**：
+- **Swift 底座强烈推荐 — 同源隐藏态蒸馏版（`~753.7 MiB` BF16 Safetensors，实测 64K 续写 `+13.2%` / 工具调用 `+4.6%` / 中文思考 `+5.1%`）**：
+  - Hugging Face：[`quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent`](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent)
+  - 模型直链：[`model.safetensors`](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/resolve/main/model.safetensors)（`SHA-256: 0aea4af218fe7d7ce29ec34a4e44e1adc3705f9d53cd366ba6b84e8023a5145e`） · [`config.json`](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/resolve/main/config.json)
+  ```bash
+  hf download quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent --local-dir /path/to/Swift-Qwen4-35B-A3B-Dflash2-Agent
+  ```
+- **通用 Qwen4 / `UD-IQ4_XS` 推荐 — Agent 综合微调版（`~753.7 MiB` BF16 Safetensors）**：
   - Hugging Face：[`dari-ai/Qwen4-35B-A3B-DFlash2-Agent`](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent)
   - 模型直链：[`model.safetensors`](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent/resolve/main/model.safetensors) · [`config.json`](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent/resolve/main/config.json)
   ```bash
   hf download dari-ai/Qwen4-35B-A3B-DFlash2-Agent --local-dir /path/to/Qwen4-35B-A3B-DFlash2-Agent
   ```
-- **原版基础草稿器参考（`~754 MiB`）**：
+- **原版基础草稿器参考（`~753.7 MiB`）**：
   - Hugging Face：[`RadixArk/Qwen4-35B-A3B-Dflash2`](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
   ```bash
   hf download RadixArk/Qwen4-35B-A3B-Dflash2 --local-dir /path/to/Qwen4-35B-A3B-Dflash2
@@ -61,12 +74,28 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 4. **Orin `direct` PLE 树验证解锁 + `SuffixHybridMixin` 突发长度解耦与窗口保持（`v0.7.0-orin2`）**：
    - 在 `ple.{h,cpp}` / `ple_hash.h` / `forward.cpp` / `qwen4.cpp` / `spec.cpp` 中复用 `io_pinned` 缓冲区回读 `TreeSpec` 完成树祖先 n-gram 查表，解锁 `--ple-io direct` 下的 `DFlash2` **8 节点动态树验证（`selector_tree`）**，统一主/设备端 `p < node` 校验并通过 Orin `sm_87` GPU 逐位对拍单测；纯树单图（固定 `m=8`）在 `64K+192K` 连续压测下将最低 `MemAvailable` 抬升至 **`2,535.5 MiB`**（`+780 MiB`）；
    - 在 `src/models/common/spec_helpers.h` 与 `dflash2.cpp` 中统一 `k_wide_min_draft_tokens = 15` 解耦 `--draft-tokens (< 15)` 与 `wide_max_tokens_`（保留 `15..127` 后缀长突发，避免传入 `--draft-tokens 6` 时误杀 `350–400+ tok/s` 代码改写/原文复用），并将树模式 `tree_wide_win_` 由硬重置回 `8` 改为 AIMD 减半保持（`VERBATIM_CODE` 提至 **`383–385 tok/s`**）。
+5. **双图 Direct-PLE 异步重叠 + Qwen4 全中文 T1 分段短表 + 头部 `s8tc` 开关（`v0.7.0-orin3`，基于 `39c9e69`）**：
+   - 新增 `src/models/qwen4/ple_schedule.h` 与 `SEPPIA_ORIN_PLE_OVERLAP=1` / `SEPPIA_DIRECT_IO_BATCH=128`，将树验证拆分为双图并行：图 A（Layer 0）计算与 Layer 1–39 Direct-PLE 磁盘 `io_uring` 读取异步重叠，再无缝衔接图 B（Layer 1–39 + Head + Accept）；
+   - 新增 `src/models/common/qwen4_seg.h` 与 `SEPPIA_DFLASH2_SEGMENTS=3`（`32768/119200/248320` 全中文 CJK T1 分段紧凑 Q4 短表 `compact_q4=118688`），并支持 `SEPPIA_ORIN_HEAD_S8TC=0/2` 一键切换均衡档 vs 极致中文/省 `311 MiB` 显存档；集成统一内存自动启用 `2048` solo prefill chunk。
 
 ---
 
 ## Orin 实测数据 / Benchmarks (NVIDIA DRIVE Orin P3663, 28.73 GiB RAM)
 
-> 完整 8 组 A/B 矩阵、T1–T5 专项核验、不同 `--ple-cache` 档位（`off / 256M / 512M / 768M / auto`）及 `--draft-tokens 6 vs 7` 实测分析见 [`docs/BENCH_V070.md`](docs/BENCH_V070.md)。
+> 最新 `v0.7.0-orin3` 全量回归与 4 路 DFlash2 草稿同基线 A/B 见 [`docs/BENCH_V070_ORIN3.md`](docs/BENCH_V070_ORIN3.md)；历史 `v0.7.0` 8 组 A/B 矩阵及 T1–T5 专项核验见 [`docs/BENCH_V070.md`](docs/BENCH_V070.md)。
+
+### 0. `v0.7.0-orin3` + 4 路 DFlash2 草稿同基线 A/B（`Swift-LiberShift Q4_K_S` + `256K kv=seal4` + `vision=int4`）
+
+| 场景 / 指标 | `D0` 现网 `DFlash2-Agent` | `D1` `omkardamame-v2` | **`D2` `quant-mind/Swift-Dflash2-Agent`** | `D3` `incoai/DFlash2` |
+| :--- | :---: | :---: | :---: | :---: |
+| **64K 长续写 512 tok (R1)** | `64.50 t/s` (`spr=3.04`) | `63.83 t/s` (`-1.0%`) | **`73.00 t/s` (`+13.2%`, `spr=3.43`)** | `60.50 t/s` (`-6.2%`) |
+| **真实工具调用 `tools` FC (R2)** | `166.77 t/s` | `165.70 t/s` (`-0.6%`) | **`174.50 t/s` (`+4.6%`)** | `90.90 t/s` (**`-45.5%`**) |
+| **完整 Python 模块 768t AST (R2)** | `171.21 t/s` | `168.77 t/s` (`-1.4%`) | **`174.37 t/s` (`+1.8%`)** | `168.99 t/s` (`-1.3%`) |
+| **严格 JSON Schema (R2)** | `119.48 t/s` | `119.37 t/s` (`-0.1%`) | **`120.04 t/s` (`+0.5%`)** | `118.33 t/s` (`-1.0%`) |
+| **中文深度思考 512t (R2)** | `72.24 t/s` | `72.07 t/s` (`-0.2%`) | **`75.91 t/s` (`+5.1%`)** | `74.13 t/s` (`+2.6%`) |
+| **中文长报告 768t (R2)** | `64.24 t/s` | `64.88 t/s` (`+1.0%`) | `66.13 t/s` (`+2.9%`) | **`66.25 t/s` (`+3.1%`)** |
+| **6 项真实专项均值 / 非 copy 23 题加权** | `113.80` / `82.84 t/s` | `113.12` / `82.02 t/s` | **`117.60 (+3.3%)` / `84.89 (+2.5%)`** | `99.43` / `82.05 t/s` |
+| **64K 最低 `MemAvailable` (`Swap=0`)** | `3,589.7 MiB` | `3,831.8 MiB` | **`3,638.2 MiB`** | `3,639.4 MiB` |
 
 ### 1. `UD-IQ4_XS`（10.73 GiB PLE + `256K kv=seal4`，Cold/Warm 4 题 & 192K NIAH）
 
@@ -143,13 +172,16 @@ LD_LIBRARY_PATH=/path/to/cuda122/lib64 \
   --kv-disk off --kv-host-budget off --no-kv-grow --no-qcache \
   --host 0.0.0.0 --port 8080 --model-id qwen4-35b-a3b
 
-# 路线 1B（高 PLE 13.11 GiB Q4_K_S 推荐：8 节点树验证 + wide=127 + 256M PLE RamCache + vision=int4）
-# 如偏重短中文交互速度，可额外加 --draft-tokens 6（解耦后仍保留 wide=127 突发）
-MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 \
+# 路线 1B（v0.7.0-orin3 + Swift-LiberShift Q4_K_S 推荐：双图异步 PLE + 全中文 T1 + Swift-DFlash2-Agent）
+# 如需极限中文速度与再省 ~311 MiB 显存，可将 SEPPIA_ORIN_HEAD_S8TC 改为 2
+CUDA_MODULE_LOADING=LAZY MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 \
+SEPPIA_DFLASH2_SEGMENTS=3 SEPPIA_ORIN_HEAD_S8TC=0 \
+SEPPIA_ORIN_PLE_OVERLAP=1 SEPPIA_DIRECT_IO_BATCH=128 \
 LD_LIBRARY_PATH=/path/to/cuda122/lib64 \
-./seppia serve /path/to/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S.gguf \
+./seppia serve /path/to/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S-body.gguf \
+  --ple-path /path/to/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S-ple.gguf \
   --vision /path/to/mmproj-Swift-Qwen4-35B-A3B-LiberShift-F16.gguf \
-  --drafter dflash2 --drafter-path /path/to/Qwen4-35B-A3B-DFlash2-Agent \
+  --drafter dflash2 --drafter-path /path/to/Swift-Qwen4-35B-A3B-Dflash2-Agent \
   --ple-io direct --ple-cache 256M \
   --quant kv=seal4,vision=int4 --ctx 262144 \
   --thinking-answer-reserve 512 --thinking-loop-guard on \
@@ -180,7 +212,7 @@ systemd 生产服务模板见 [`deploy/seppia-serve.service`](deploy/seppia-serv
 ```bash
 git clone https://github.com/sfumato-ai/seppia.git
 cd seppia
-git checkout 5a16f30ea1283d79c73bee2e6a9912b8678172a8
+git checkout 39c9e69cd93b4adba4dadad390617c4b6047fa4b
 git apply /path/to/patches/seppia-orin-sm87.patch
 
 CC=gcc-12 CXX=g++-12 CUDAHOSTCXX=g++-12 cmake --preset orin \

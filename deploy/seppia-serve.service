@@ -1,5 +1,5 @@
 [Unit]
-Description=Seppia v0.7.0-orin2 (5a16f30e + sm_87 tree/wide127) High-Performance Inference Server (Qwen4-35B-A3B 256K kv=seal4 + vision=int4 + DFlash2-Agent + PLE Direct)
+Description=Seppia v0.7.0-orin3 (39c9e69 + sm_87 split-graph PLE overlap + seg=3 full CJK) Inference Server (Qwen4-35B-A3B 256K kv=seal4 + vision=int4 + Swift-DFlash2-Agent + PLE Direct)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60
@@ -8,18 +8,21 @@ StartLimitBurst=5
 [Service]
 Type=simple
 Environment="HOME=/var/lib/llm/seppia"
+Environment="CUDA_MODULE_LOADING=LAZY"
 Environment="MALLOC_ARENA_MAX=2"
 Environment="MALLOC_MMAP_THRESHOLD_=131072"
+Environment="SEPPIA_DFLASH2_SEGMENTS=3"
+Environment="SEPPIA_ORIN_HEAD_S8TC=0"
+Environment="SEPPIA_ORIN_PLE_OVERLAP=1"
+Environment="SEPPIA_DIRECT_IO_BATCH=128"
 Environment="LD_LIBRARY_PATH=/var/lib/llm/seppia/lib:/var/lib/llm/cuda122/lib64"
 WorkingDirectory=/var/lib/llm/seppia
-# Optional on virtual block devices hosting the PLE shard:
-# ExecStartPre=+/bin/sh -c 'echo none > /sys/block/<ple_blkdev>/queue/scheduler 2>/dev/null || true'
 ExecStart=/var/lib/llm/seppia/bin/seppia serve \
-  /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
-  --ple-path /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
-  --vision /path/to/mmproj-BF16.gguf \
+  /path/to/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S-body.gguf \
+  --ple-path /path/to/Swift-Qwen4-35B-A3B-LiberShift-MACaQ-R-Q4_K_S-ple.gguf \
+  --vision /path/to/mmproj-Swift-Qwen4-35B-A3B-LiberShift-F16.gguf \
   --drafter dflash2 \
-  --drafter-path /path/to/Qwen4-35B-A3B-DFlash2-Agent \
+  --drafter-path /path/to/Swift-Qwen4-35B-A3B-Dflash2-Agent \
   --ple-io direct \
   --ple-cache 256M \
   --quant kv=seal4,vision=int4 \
@@ -34,12 +37,14 @@ ExecStart=/var/lib/llm/seppia/bin/seppia serve \
   --model-id qwen4-35b-a3b \
   --cors-origin * \
   --log-level INFO
-# Note: omitting --draft-tokens unlocks DFlash2 8-node tree verify + wide=127 bursts (single m=8 CUDA graph saves ~780 MiB at 64K+192K).
-# Add --draft-tokens 6 if prioritizing Chinese interactive latency (wide=127 bursts still stay active at 350+ tok/s).
-# PLE cache guide: use --ple-cache 512mb for 10.73 GiB IQ4_NL PLE (UD-IQ4_XS), or --ple-cache 256M for 13.11 GiB Q5_0 PLE (LiberShift Q4_K_S).
-# Alternative without external drafter (built-in MTP, e.g. for 13.11 GiB Q5_0 PLE Q4_K_S):
-# replace --drafter dflash2 --drafter-path ... with: --drafter mtp --draft-tokens 6 --min-confidence 0.75
-# and tune --ple-cache 256M when targeting 192K+ context headroom (or set vision=int8 if strict BF16/INT8 OCR parity is preferred)
+# Environment tuning notes:
+# - SEPPIA_DFLASH2_SEGMENTS=3: Qwen4 32768/119200/248320 segmented shortlist covering full CJK Tier-1.
+# - SEPPIA_ORIN_HEAD_S8TC=0: Balanced champion for mixed coding/JSON/192K workloads.
+#   Set SEPPIA_ORIN_HEAD_S8TC=2 to prioritize Chinese prose (+4.5%~+6.3%) and save ~311 MiB VRAM by skipping pruned_unembed.
+# - SEPPIA_ORIN_PLE_OVERLAP=1 & SEPPIA_DIRECT_IO_BATCH=128: Split-graph async Direct-PLE overlap with batched io_uring reads.
+# - Drafter guide:
+#   * For Swift-based targets (e.g. Swift-LiberShift), use quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent (+13.2% 64K long-gen, +4.6% tool-calling).
+#   * For stock Qwen4 / UD-IQ4_XS targets, dari-ai/Qwen4-35B-A3B-DFlash2-Agent remains a strong default.
 Restart=on-failure
 RestartSec=10
 LimitNOFILE=65536
